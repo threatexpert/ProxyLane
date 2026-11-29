@@ -1,6 +1,6 @@
 # Shell 启动接管验证
 
-`ShellLaunchProbe` 是测试工具，不进入发行包。默认通过桌面 Explorer 的 `IShellDispatch2::ShellExecute` 启动 `D:\tools\test.exe`。不向 Explorer 注入 DLL。
+`ShellLaunchProbe` 是测试工具，不进入发行包。普通版默认通过桌面 Explorer 的 `IShellDispatch2::ShellExecute` 启动程序，XP 版默认使用本地 `CLSID_Shell`。省略 `--target` 时，两者都通过 `GetSystemDirectoryW()` 定位系统目录中的 `notepad.exe`（通常是 `C:\Windows\System32\notepad.exe`）。用 `--target 路径` 可以指定其他程序。不向 Explorer 注入 DLL。
 
 ## 正式 Hook
 

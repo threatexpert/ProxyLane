@@ -30,13 +30,99 @@ struct Variant {
 };
 struct Options {
 #ifdef PROXYLANE_XP_PROBE
-    std::wstring api = L"local", target, args, cwd, pl, output, profile = L"Test", verb = L"open";
+    std::wstring api = L"local";
 #else
-    std::wstring api = L"com", target = L"D:\\tools\\test.exe", args, cwd, pl, output, profile = L"Test", verb = L"open";
+    std::wstring api = L"com";
 #endif
+    std::wstring target, args, cwd, pl, output, profile = L"Test", verb = L"open", closeFolder;
     bool invoke = false, waitExit = false, named = false, byref = false, dispatchView = false;
+    bool idlist = false, idlistNull = false, invokeIdList = false, verbNull = false;
     int shellVersion = 2;
 } options;
+
+static std::wstring NormalizeFolderPath(std::wstring path) {
+    for (size_t i = 0; i < path.size(); ++i)
+        if (path[i] == L'/') path[i] = L'\\';
+    while (path.size() > 3 && path.back() == L'\\')
+        path.pop_back();
+    return path;
+}
+
+static std::wstring FileUrlToPath(const wchar_t* url) {
+    if (!url || _wcsnicmp(url, L"file:///", 8) != 0) return L"";
+    std::wstring raw = url + 8, decoded;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == L'%' && i + 2 < raw.size()) {
+            wchar_t hex[3] = {raw[i + 1], raw[i + 2], 0}, *end = NULL;
+            unsigned long ch = wcstoul(hex, &end, 16);
+            if (end == hex + 2 && ch < 128) {
+                decoded.push_back(static_cast<wchar_t>(ch));
+                i += 2;
+                continue;
+            }
+        }
+        decoded.push_back(raw[i]);
+    }
+    return NormalizeFolderPath(decoded);
+}
+
+static std::vector<HWND> SnapshotShellWindows() {
+    std::vector<HWND> result;
+    ComPtr<IShellWindows> windows;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER, IID_IShellWindows, (void**)&windows.p)) || !windows.p)
+        return result;
+    long count = 0;
+    if (FAILED(windows.p->lpVtbl->get_Count(windows.p, &count))) return result;
+    for (long i = 0; i < count; ++i) {
+        Variant idx(i);
+        ComPtr<IDispatch> item;
+        if (FAILED(windows.p->lpVtbl->Item(windows.p, idx.v, &item.p)) || !item.p) continue;
+        ComPtr<IWebBrowser2> browser;
+        if (FAILED(item.p->lpVtbl->QueryInterface(item.p, IID_IWebBrowser2, (void**)&browser.p)) || !browser.p) continue;
+        SHANDLE_PTR hwnd = 0;
+        if (SUCCEEDED(browser.p->lpVtbl->get_HWND(browser.p, &hwnd)) && hwnd)
+            result.push_back(reinterpret_cast<HWND>(static_cast<LONG_PTR>(hwnd)));
+    }
+    return result;
+}
+
+static unsigned CloseMatchingFolderWindows(const std::wstring& folderPath, const std::vector<HWND>& preexisting) {
+    const std::wstring expected = NormalizeFolderPath(folderPath);
+    if (expected.empty()) return 0;
+    unsigned closed = 0;
+    for (int attempt = 0; attempt < 100 && !closed; ++attempt) {
+        ComPtr<IShellWindows> windows;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER, IID_IShellWindows, (void**)&windows.p)) && windows.p) {
+            long count = 0;
+            if (SUCCEEDED(windows.p->lpVtbl->get_Count(windows.p, &count))) {
+                for (long i = count - 1; i >= 0; --i) {
+                    Variant idx(i);
+                    ComPtr<IDispatch> item;
+                    if (FAILED(windows.p->lpVtbl->Item(windows.p, idx.v, &item.p)) || !item.p) continue;
+                    ComPtr<IWebBrowser2> browser;
+                    if (FAILED(item.p->lpVtbl->QueryInterface(item.p, IID_IWebBrowser2, (void**)&browser.p)) || !browser.p) continue;
+                    BSTR url = NULL;
+                    if (SUCCEEDED(browser.p->lpVtbl->get_LocationURL(browser.p, &url)) && url) {
+                        const std::wstring actual = FileUrlToPath(url);
+                        SysFreeString(url);
+                        if (_wcsicmp(actual.c_str(), expected.c_str()) == 0) {
+                            SHANDLE_PTR hwnd = 0;
+                            const bool hasHwnd = SUCCEEDED(browser.p->lpVtbl->get_HWND(browser.p, &hwnd)) && hwnd;
+                            const HWND handle = reinterpret_cast<HWND>(static_cast<LONG_PTR>(hwnd));
+                            const HRESULT quitHr = browser.p->lpVtbl->Quit(browser.p);
+                            if (FAILED(quitHr) && hasHwnd &&
+                                std::find(preexisting.begin(), preexisting.end(), handle) == preexisting.end())
+                                PostMessageW(handle, WM_CLOSE, 0, 0);
+                            ++closed;
+                        }
+                    }
+                }
+            }
+        }
+        if (!closed) Sleep(50);
+    }
+    return closed;
+}
 static unsigned rewrites;
 static IShellDispatch2* watchedDispatch;
 static decltype(IShellDispatch2Vtbl::ShellExecute) realDispatch;
@@ -420,9 +506,13 @@ int wmain(int argc, wchar_t** argv)
         if (key == L"--named") { options.invoke = options.named = true; continue; }
         if (key == L"--byref") { options.invoke = options.byref = true; continue; }
         if (key == L"--wait-exit") { options.waitExit = true; continue; }
+        if (key == L"--idlist") { options.idlist = true; continue; }
+        if (key == L"--idlist-null") { options.idlistNull = true; continue; }
+        if (key == L"--invoke-idlist") { options.invokeIdList = true; continue; }
+        if (key == L"--verb-null") { options.verbNull = true; continue; }
         if (key == L"--help") {
 #ifdef PROXYLANE_XP_PROBE
-            puts("XP SP3 x86 probe: default is CLSID_Shell -> system notepad.exe.\n"
+            puts("XP SP3 x86 probe: defaults to CLSID_Shell and notepad.exe in the Windows system directory.\n"
                  "  --api local [--invoke] : direct Shell.Application\n"
                  "  --api shell           : ShellExecuteExW\n"
                  "  --target path --args raw --output log\n"
@@ -431,7 +521,7 @@ int wmain(int argc, wchar_t** argv)
 #else
             puts("ShellLaunchProbe [--api com|shell|storage] [--target path] [--args raw] [--cwd directory]\n"
                  "  [--redirect ProxyLane64.exe --profile name] [--verb open|runas] [--invoke] [--wait-exit]\n"
-                 "Default: Explorer COM launch of D:\\tools\\test.exe. --invoke tests IDispatch.\n"
+                 "Defaults to Explorer COM and notepad.exe in the Windows system directory. --invoke tests IDispatch.\n"
                  "Experimental redirects change handle/exit/error semantics; see README.md.");
 #endif
             return 0;
@@ -446,18 +536,17 @@ int wmain(int argc, wchar_t** argv)
         else if (key == L"--profile") options.profile = value;
         else if (key == L"--verb") options.verb = value;
         else if (key == L"--output") options.output = value;
+        else if (key == L"--close-folder") options.closeFolder = value;
         else if (key == L"--shell-version") options.shellVersion = _wtoi(value.c_str());
         else return 2;
     }
-#ifdef PROXYLANE_XP_PROBE
     if (options.target.empty()) {
         wchar_t system[MAX_PATH] = {};
         UINT length = GetSystemDirectoryW(system, _countof(system));
         if (!length || length >= _countof(system)) return 2;
         options.target = std::wstring(system) + L"\\notepad.exe";
     }
-#endif
-    if ((options.api != L"com" && options.api != L"com-factory" && options.api != L"com-extended" && options.api != L"com-dispatch" && options.api != L"local" && options.api != L"factory" && options.api != L"extended" && options.api != L"shell" && options.api != L"storage") || (options.verb != L"open" && options.verb != L"runas")) return 2;
+    if ((options.api != L"com" && options.api != L"com-factory" && options.api != L"com-extended" && options.api != L"com-dispatch" && options.api != L"local" && options.api != L"factory" && options.api != L"extended" && options.api != L"shell" && options.api != L"storage" && options.api != L"select-item") || (options.verb != L"open" && options.verb != L"runas")) return 2;
     if (!options.output.empty()) { FILE* stream = NULL; if (_wfreopen_s(&stream, options.output.c_str(), L"w", stdout)) return 2; }
     printf("Caller hook=%u\n", GetModuleHandleW(sizeof(void*) == 8 ? L"ProxyLaneHook64.dll" : L"ProxyLaneHook32.dll") != NULL);
     fflush(stdout);
@@ -465,7 +554,7 @@ int wmain(int argc, wchar_t** argv)
     if (FAILED(hr)) { printf("CoInitializeEx: 0x%08lX\n", hr); return 1; }
     int exitCode = 0;
     {
-        if (options.api != L"shell" && options.api != L"storage") {
+        if (options.api != L"shell" && options.api != L"storage" && options.api != L"select-item") {
             ComPtr<IShellDispatch2> dispatch;
             if (options.api == L"com" || options.api == L"com-factory" || options.api == L"com-extended" || options.api == L"com-dispatch")
                 hr = ExplorerDispatch(&dispatch.p, NULL, options.api == L"com-factory" ? 1 : options.api == L"com-extended" ? 2 : options.api == L"com-dispatch" ? 3 : 0);
@@ -532,6 +621,24 @@ int wmain(int argc, wchar_t** argv)
             }
             printf("COM result=0x%08lX; rewrites=%u (acceptance, not proof of target injection)\n", hr, rewrites);
             exitCode = FAILED(hr) ? 1 : 0;
+        } else if (options.api == L"select-item") {
+            const std::vector<HWND> beforeWindows = options.closeFolder.empty() ? std::vector<HWND>() : SnapshotShellWindows();
+            const size_t slash = options.target.find_last_of(L"\\/");
+            if (slash == std::wstring::npos || slash == 0) { puts("INVALID target path"); CoUninitialize(); return 2; }
+            const std::wstring parentPath = options.target.substr(0, slash == 2 && options.target[1] == L':' ? 3 : slash);
+            PIDLIST_ABSOLUTE parentPidl = NULL, itemPidl = NULL;
+            HRESULT selectHr = SHParseDisplayName(parentPath.c_str(), NULL, &parentPidl, 0, NULL);
+            if (SUCCEEDED(selectHr)) selectHr = SHParseDisplayName(options.target.c_str(), NULL, &itemPidl, 0, NULL);
+            if (SUCCEEDED(selectHr) && parentPidl && itemPidl) {
+                PCUITEMID_CHILD child = ILFindLastID(itemPidl);
+                selectHr = SHOpenFolderAndSelectItems(parentPidl, 1, &child, 0);
+            }
+            if (parentPidl) ILFree(parentPidl);
+            if (itemPidl) ILFree(itemPidl);
+            printf("SHOpenFolderAndSelectItems result=0x%08lX\n", selectHr);
+            if (!options.closeFolder.empty() && SUCCEEDED(selectHr))
+                printf("ExplorerClosed=%u\n", CloseMatchingFolderWindows(options.closeFolder, beforeWindows));
+            exitCode = FAILED(selectHr) ? 1 : 0;
         } else {
             if (options.api == L"storage") {
                 wchar_t system[MAX_PATH] = {};
@@ -548,9 +655,19 @@ int wmain(int argc, wchar_t** argv)
                 if (!error) error = DetourTransactionCommit(); else DetourTransactionAbort();
                 if (error) { printf("Detour attach error=%ld\n", error); CoUninitialize(); return 1; }
             }
+            const std::vector<HWND> beforeWindows = options.closeFolder.empty() ? std::vector<HWND>() : SnapshotShellWindows();
+            PIDLIST_ABSOLUTE pidl = NULL;
+            if ((options.idlist || options.invokeIdList) && !options.idlistNull) {
+                const HRESULT pidlHr = SHParseDisplayName(options.target.c_str(), NULL, &pidl, 0, NULL);
+                if (FAILED(pidlHr) || !pidl) { printf("SHParseDisplayName result=0x%08lX\n", pidlHr); CoUninitialize(); return 2; }
+            }
             SHELLEXECUTEINFOW info = {sizeof(info)};
             info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-            info.lpVerb = options.verb.c_str(); info.lpFile = options.target.c_str();
+            if (options.invokeIdList) info.fMask |= SEE_MASK_INVOKEIDLIST;
+            else if (options.idlist || options.idlistNull) info.fMask |= SEE_MASK_IDLIST;
+            info.lpIDList = pidl;
+            info.lpVerb = options.verbNull ? NULL : options.verb.c_str();
+            info.lpFile = (options.idlist || options.idlistNull || options.invokeIdList) ? NULL : options.target.c_str();
             info.lpParameters = options.args.c_str(); info.lpDirectory = options.cwd.empty() ? NULL : options.cwd.c_str();
             info.nShow = SW_SHOWNORMAL;
             // The Storage entry models callers that bypass shell32's export.
@@ -558,10 +675,13 @@ int wmain(int argc, wchar_t** argv)
             const BOOL ok = options.api == L"storage" ?
                 reinterpret_cast<decltype(realShellExecuteExW)>(GetProcAddress(GetModuleHandleW(L"Windows.Storage.dll"), "ShellExecuteExW"))(&info) : ShellExecuteExW(&info);
             const DWORD error = ok ? 0 : GetLastError();
+            if (pidl) ILFree(pidl);
             const DWORD pid = info.hProcess ? GetProcessId(info.hProcess) : 0;
             printf("Shell result=%d error=%lu hProcessPID=%lu rewrites=%u%s\n", ok, error, pid, rewrites,
                 options.pl.empty() ? "" : " (handle belongs to PL launcher, NOT the target)");
             exitCode = ok ? 0 : 1;
+            if (ok && !options.closeFolder.empty())
+                printf("ExplorerClosed=%u\n", CloseMatchingFolderWindows(options.closeFolder, beforeWindows));
             if (info.hProcess) {
                 if (options.waitExit) {
                     DWORD code = 1;

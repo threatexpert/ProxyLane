@@ -228,6 +228,50 @@ Transport=PLAIN
                 assert 'unsupported.txt' in logs and 'missing.lnk' in logs, logs
                 (root / 'shell-failures.log').write_text(logs, encoding='utf-8')
                 print('PASS: launch failures are visible in the main PL runtime log', flush=True)
+                select_dir = root / 'select-folder'; select_dir.mkdir(exist_ok=True)
+                sample_zip = select_dir / 'sample.zip'; sample_zip.write_bytes(b'PK\x05\x06' + b'\x00' * 18)
+                user32 = ctypes.WinDLL('user32')
+                user32.GetThreadDesktop.restype = ctypes.c_void_p
+                user32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+                desktop_buf = ctypes.create_unicode_buffer(256)
+                is_default_desktop = bool(user32.GetUserObjectInformationW(user32.GetThreadDesktop(kernel.GetCurrentThreadId()), 2, desktop_buf, 512, None) and desktop_buf.value.lower() == 'default')
+                close_args = ['--close-folder', str(select_dir)] if is_default_desktop else []
+                if is_default_desktop:
+                    for bits in (32, 64):
+                        output = run_probe([str(probes[bits]), '--api', 'select-item', '--target', str(sample_zip),
+                            *close_args], f'select-item-{bits}', True)
+                        assert output.returncode == 0 and 'SHOpenFolderAndSelectItems result=0x00000000' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                        assert 'ExplorerClosed=1' in output.stdout, output.stdout
+                    print('PASS: SHOpenFolderAndSelectItems succeeds through hooked Shell32/Storage and opens Explorer', flush=True)
+                else:
+                    print(f'SKIP: SHOpenFolderAndSelectItems Explorer UI test requires Default desktop (current={desktop_buf.value!r})', flush=True)
+                for bits in (32, 64):
+                    for api in ('shell', 'storage'):
+                        output = run_probe([str(probes[bits]), '--api', api, '--idlist', '--verb-null',
+                            '--target', str(select_dir), *close_args], f'{bits}-{api}-idlist-folder', True)
+                        if api == 'storage' and output.returncode == 77: continue
+                        assert output.returncode == 0 and 'Shell result=1 error=0' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                        if is_default_desktop: assert 'ExplorerClosed=1' in output.stdout, output.stdout
+                        output = run_probe([str(probes[bits]), '--api', api, '--target', str(select_dir),
+                            *close_args], f'{bits}-{api}-file-folder', True)
+                        assert output.returncode == 0 and 'Shell result=1 error=0' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                        if is_default_desktop: assert 'ExplorerClosed=1' in output.stdout, output.stdout
+                        output = run_probe([str(probes[bits]), '--api', api, '--idlist', '--verb-null', '--wait-exit',
+                            '--target', str(sample_zip)], f'{bits}-{api}-idlist-zip', True)
+                        assert output.returncode == 6 and re.search(r'hProcessPID=[1-9][0-9]*', output.stdout), (output.returncode, output.stdout, output.stderr)
+                        output = run_probe([str(probes[bits]), '--api', api, '--idlist-null', '--verb-null'],
+                            f'{bits}-{api}-idlist-null', True)
+                        assert output.returncode == 1 and 'Shell result=0 error=87' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                        output = run_probe([str(probes[bits]), '--api', api, '--invoke-idlist', '--verb-null',
+                            '--target', str(select_dir)], f'{bits}-{api}-invoke-idlist', True)
+                        assert output.returncode == 1 and 'Shell result=0 error=87' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                idlist_exe_log = root / 'idlist-exe.log'
+                output = run_probe([str(probes[64]), '--api', 'shell', '--idlist', '--verb-null', '--wait-exit',
+                    '--target', str(probes[64]), '--args', f'--record "{idlist_exe_log}"'], 'shell-idlist-exe', True)
+                assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
+                recorded = wait_file(idlist_exe_log)
+                assert 'hook=1' in recorded, recorded
+                print('PASS: 32/64-bit SEE_MASK_IDLIST folders pass through, executables route via PL, and zip/NULL/INVOKEIDLIST fail closed', flush=True)
                 if args.shortcuts_only: return
             for bits in (32, 64):
                 modes = [("com", []), ("invoke", ["--invoke"]), ("shell", [])]

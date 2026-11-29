@@ -316,20 +316,112 @@ namespace
         HRESULT hr = CallCom([&] { return realClass(clsid, context, server, iid, output); });
         return DiscoverResult(hr, iid, output, ClassFactory);
     }
+    bool IsFolderVerb(LPCWSTR verb) {
+        return !verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"explore");
+    }
+    bool IsDirectoryPath(LPCWSTR file, LPCWSTR directory) {
+        if (!file || !*file) return false;
+        std::wstring candidate(file);
+        if (candidate.size() > 1 && candidate.front() == L'"' && candidate.back() == L'"')
+            candidate = candidate.substr(1, candidate.size() - 2);
+        if (candidate.find(L"://") != std::wstring::npos) return false;
+        if (PathIsRelativeW(candidate.c_str()) && directory && *directory) {
+            const std::wstring relative = std::wstring(directory) + L"\\" + candidate;
+            const DWORD relAttrs = GetFileAttributesW(relative.c_str());
+            if (relAttrs != INVALID_FILE_ATTRIBUTES)
+                return (relAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        }
+        const DWORD attrs = GetFileAttributesW(candidate.c_str());
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+    bool ResolveIdList(LPCITEMIDLIST pidl, std::wstring& target, bool& isFolder) {
+        target.clear();
+        isFolder = false;
+        if (!pidl) return false;
+        if (pidl->mkid.cb == 0) {
+            isFolder = true; // Desktop root PIDL.
+            return true;
+        }
+        WCHAR fsPath[MAX_PATH] = {};
+        if (SHGetPathFromIDListW(pidl, fsPath)) {
+            const DWORD attrs = GetFileAttributesW(fsPath);
+            if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+            isFolder = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            target = fsPath;
+            return true;
+        }
+        ComPtr<IShellFolder> parent;
+        LPCITEMIDLIST child = NULL;
+        if (FAILED(SHBindToParent(pidl, IID_IShellFolder, reinterpret_cast<void**>(&parent.p), &child)) || !parent.p || !child)
+            return false;
+        SFGAOF attrs = SFGAO_FOLDER | SFGAO_STREAM | SFGAO_FILESYSTEM | SFGAO_LINK;
+        if (FAILED(parent.p->lpVtbl->GetAttributesOf(parent.p, 1, &child, &attrs)))
+            return false;
+        STRRET str = {};
+        WCHAR parsing[32768] = {};
+        const bool hasParsing = SUCCEEDED(parent.p->lpVtbl->GetDisplayNameOf(parent.p, child, SHGDN_FORPARSING, &str)) &&
+            SUCCEEDED(StrRetToBufW(&str, child, parsing, _countof(parsing)));
+        if (hasParsing && (!_wcsnicmp(parsing, L"shell:AppsFolder\\", 17) ||
+            !_wcsnicmp(parsing, L"http://", 7) || !_wcsnicmp(parsing, L"https://", 8))) {
+            target = parsing;
+            return true;
+        }
+        if (attrs & SFGAO_FILESYSTEM) {
+            if (!hasParsing) return false;
+            const DWORD fileAttrs = GetFileAttributesW(parsing);
+            if (fileAttrs != INVALID_FILE_ATTRIBUTES)
+                isFolder = (fileAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            target = parsing;
+            return true;
+        }
+        // Virtual Shell folders (This PC, Libraries, etc.) open natively in Explorer;
+        // exclude SFGAO_STREAM (e.g. archives) and shortcuts.
+        if ((attrs & SFGAO_FOLDER) && !(attrs & SFGAO_STREAM) && !(attrs & SFGAO_LINK)) {
+            isFolder = true;
+            return true;
+        }
+        return false;
+    }
+
     // CoUnmarshalInterface is intentionally not intercepted. Unmarshalling-only
     // paths depend on an already covered shared table, not additional discovery.
     BOOL ExecuteShell(SHELLEXECUTEINFOW* info, decltype(realShell) original) {
         if (!info || info->cbSize != sizeof(*info)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         Guard guard;
         try {
+            if (!guard.entered || !buildCommand) return original(info);
+            const bool hasIdList = (info->fMask & SEE_MASK_IDLIST) != 0;
+            const bool hasUnsupportedFlags =
+                (info->fMask & SEE_MASK_INVOKEIDLIST) == SEE_MASK_INVOKEIDLIST ||
+                (info->fMask & (SEE_MASK_CLASSNAME | SEE_MASK_CLASSKEY | SEE_MASK_DOENVSUBST)) != 0;
+            std::wstring resolvedTarget;
+            LPCWSTR targetFile = info->lpFile;
+            bool isFolder = false;
+            if (hasIdList) {
+                if (!ResolveIdList(static_cast<LPCITEMIDLIST>(info->lpIDList), resolvedTarget, isFolder)) {
+                    const HRESULT error = info->lpIDList ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : E_INVALIDARG;
+                    if (reportFailure) reportFailure(info->lpFile, error);
+                    info->hInstApp = reinterpret_cast<HINSTANCE>(SE_ERR_ACCESSDENIED);
+                    info->hProcess = NULL;
+                    SetLastError(HRESULT_FACILITY(error) == FACILITY_WIN32 ? HRESULT_CODE(error) : ERROR_INVALID_PARAMETER);
+                    return FALSE;
+                }
+                if (!isFolder) targetFile = resolvedTarget.c_str();
+            } else if (!hasUnsupportedFlags && (!info->lpParameters || !*info->lpParameters) &&
+                       IsFolderVerb(info->lpVerb) && IsDirectoryPath(info->lpFile, info->lpDirectory)) {
+                isFolder = true;
+            }
+            if (isFolder && !hasUnsupportedFlags && (!info->lpParameters || !*info->lpParameters) && IsFolderVerb(info->lpVerb))
+                return original(info);
+
             std::wstring helper, command;
-            HRESULT decision = guard.entered && buildCommand ? buildCommand(info->lpFile, info->lpParameters, info->lpDirectory, info->lpVerb, info->nShow, helper, command) : S_FALSE;
+            HRESULT decision = buildCommand(targetFile, info->lpParameters, info->lpDirectory, info->lpVerb, info->nShow, helper, command);
             // Never silently let an unsupported Shell representation launch via
-            // Explorer. Ordinary lpFile requests, of any extension, use PL.
-            if (decision == S_OK && (info->fMask & (SEE_MASK_INVOKEIDLIST | SEE_MASK_CLASSNAME | SEE_MASK_CLASSKEY | SEE_MASK_DOENVSUBST)))
+            // Explorer. Ordinary lpFile and non-folder SEE_MASK_IDLIST requests use PL.
+            if (decision == S_OK && hasUnsupportedFlags)
                 decision = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             if (FAILED(decision)) {
-                if (reportFailure) reportFailure(info->lpFile, decision);
+                if (reportFailure) reportFailure(targetFile, decision);
                 info->hInstApp = reinterpret_cast<HINSTANCE>(SE_ERR_ACCESSDENIED);
                 info->hProcess = NULL;
                 SetLastError(HRESULT_FACILITY(decision) == FACILITY_WIN32 ? HRESULT_CODE(decision) : ERROR_INVALID_PARAMETER);
@@ -337,6 +429,8 @@ namespace
             }
             if (decision == S_OK) {
                 SHELLEXECUTEINFOW changed = *info;
+                changed.fMask &= ~SEE_MASK_IDLIST;
+                changed.lpIDList = NULL;
                 changed.lpFile = helper.c_str(); changed.lpParameters = command.c_str();
                 const BOOL ok = original(&changed); const DWORD error = GetLastError();
                 info->hInstApp = changed.hInstApp; info->hProcess = changed.hProcess;
