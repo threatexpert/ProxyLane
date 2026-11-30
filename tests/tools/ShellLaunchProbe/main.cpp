@@ -546,7 +546,7 @@ int wmain(int argc, wchar_t** argv)
         if (!length || length >= _countof(system)) return 2;
         options.target = std::wstring(system) + L"\\notepad.exe";
     }
-    if ((options.api != L"com" && options.api != L"com-factory" && options.api != L"com-extended" && options.api != L"com-dispatch" && options.api != L"local" && options.api != L"factory" && options.api != L"extended" && options.api != L"shell" && options.api != L"storage" && options.api != L"select-item") || (options.verb != L"open" && options.verb != L"runas")) return 2;
+    if ((options.api != L"com" && options.api != L"com-factory" && options.api != L"com-extended" && options.api != L"com-dispatch" && options.api != L"local" && options.api != L"factory" && options.api != L"extended" && options.api != L"shell" && options.api != L"storage" && options.api != L"select-item") || (options.verb != L"open" && options.verb != L"runas" && options.verb != L"pl-noassoc")) return 2;
     if (!options.output.empty()) { FILE* stream = NULL; if (_wfreopen_s(&stream, options.output.c_str(), L"w", stdout)) return 2; }
     printf("Caller hook=%u\n", GetModuleHandleW(sizeof(void*) == 8 ? L"ProxyLaneHook64.dll" : L"ProxyLaneHook32.dll") != NULL);
     fflush(stdout);

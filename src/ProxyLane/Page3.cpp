@@ -9,6 +9,7 @@
 #include "Page2.h"
 #include "AutomationOptions.h"
 #include "LaunchShortcut.h"
+#include "ShellUrlLaunch.h"
 #include "Localization.h"
 #include "..\ProxyLaneHook\token.h"
 #include "..\ProxyLaneHook\ElevatedLaunchProtocol.h"
@@ -3739,7 +3740,7 @@ AppLaunchResult CPage3::LaunchAutomationApplication(const AutomationOptions& opt
 		options.waitExit && options.literalArguments && options.showWindow >= 0);
 	if (result != APP_LAUNCH_SUCCESS && options.waitExit && options.literalArguments) {
 		CString message;
-		message.Format(L"Shell launch failed: target=\"%s\", result=%d; no direct fallback.",
+		message.Format(L"[Shell] Failed \x00b7 %s \x00b7 result=%d \x00b7 no direct fallback",
 			static_cast<LPCWSTR>(options.targetPath), static_cast<int>(result));
 		if (g_MainTab) g_MainTab->AddLogText(0, message);
 	}
@@ -4176,6 +4177,15 @@ BOOL CPage3::GetAppLauncherHostInfo(AppLauncherHostInfo* info)
     return info->creationTime!=0;
 }
 
+static CString ResolveShellLogProcessName(DWORD pid, ULONGLONG creationTime, LPCWSTR fallback)
+{
+    HookProcessIdentityInfo identity = {};
+    if (!g_GlobalProxy || !g_GlobalProxy->GetProcessRegistry()->Get(pid, creationTime, &identity) || !identity.szAppPath[0])
+        return CString(fallback);
+    CString path(identity.szAppPath);
+    return path.Mid(path.ReverseFind(L'\\') + 1);
+}
+
 BOOL CPage3::LaunchAppFromShell(const AppLauncherRequest& request, AppLauncherResult& result)
 {
     LaunchPackagedAppById(request.aumid,CString(),&result);
@@ -4185,21 +4195,89 @@ BOOL CPage3::LaunchAppFromShell(const AppLauncherRequest& request, AppLauncherRe
     ATLTRACE(L"%s", static_cast<LPCWSTR>(message));
     if (!result.error && !result.hookError && g_GlobalProxy)
     {
-        auto processName = [&](DWORD pid, ULONGLONG creationTime, LPCWSTR fallback) {
-            HookProcessIdentityInfo identity = {};
-            if (!g_GlobalProxy->GetProcessRegistry()->Get(pid, creationTime, &identity) || !identity.szAppPath[0])
-                return CString(fallback);
-            CString path(identity.szAppPath);
-            return path.Mid(path.ReverseFind(L'\\') + 1);
-        };
-        CString source = processName(request.parentPid, request.parentCreationTime,
+        CString source = ResolveShellLogProcessName(request.parentPid, request.parentCreationTime,
             Localization::Get(_T("log.unknown_process")));
-        CString target = processName(result.processId, 0, request.aumid);
+        CString target = ResolveShellLogProcessName(result.processId, 0, request.aumid);
         message = Localization::Format(_T("log.app_launch_success"),
             static_cast<LPCTSTR>(source), request.parentPid,
             static_cast<LPCTSTR>(target), result.processId);
     }
     if(g_GlobalProxy) g_GlobalProxy->GetLogInstance()->LogText(message);
+    return TRUE;
+}
+
+BOOL CPage3::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response)
+{
+    ZeroMemory(&response, sizeof(response));
+    const ShellUrlLaunch::TargetResolution resolved =
+        ShellUrlLaunch::ResolveShellTarget(request.file, request.verb, request.parameters);
+
+    if (resolved.disposition == ShellUrlLaunch::TARGET_DIRECT)
+    {
+        DWORD binaryType = 0;
+        if (GetBinaryTypeW(request.file, &binaryType) && g_GlobalProxy)
+        {
+            HookNewProcessInfo child = {};
+            wcsncpy_s(child.szAppPath, request.file, _TRUNCATE);
+            if (!g_GlobalProxy->GetLogInstance()->ShouldInjectNewProcess(&child))
+            {
+                response.decision = SHELL_LAUNCH_DECISION_PASSTHROUGH;
+                return TRUE;
+            }
+        }
+        response.decision = SHELL_LAUNCH_DECISION_USE_HELPER;
+        return TRUE;
+    }
+
+    if (resolved.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE)
+    {
+        if (LaunchShortcut::IsProxyLaneExecutable(resolved.executable))
+        {
+            response.decision = SHELL_LAUNCH_DECISION_BLOCK;
+            response.errorCode = ERROR_INVALID_NAME;
+            return TRUE;
+        }
+        if (g_GlobalProxy)
+        {
+            HookNewProcessInfo child = {};
+            wcsncpy_s(child.szAppPath, resolved.executable, _TRUNCATE);
+            if (!g_GlobalProxy->GetLogInstance()->ShouldInjectNewProcess(&child))
+            {
+                response.decision = SHELL_LAUNCH_DECISION_PASSTHROUGH;
+                return TRUE;
+            }
+        }
+        response.decision = SHELL_LAUNCH_DECISION_USE_HELPER;
+        return TRUE;
+    }
+
+    if (resolved.disposition == ShellUrlLaunch::TARGET_PASSTHROUGH)
+    {
+        response.decision = SHELL_LAUNCH_DECISION_PASSTHROUGH;
+        if (g_GlobalProxy)
+        {
+            const CString caller = ResolveShellLogProcessName(request.callerPid, 0, L"Unknown process");
+            CString message;
+            if (request.verb[0] && _wcsicmp(request.verb, L"open"))
+            {
+                message.Format(L"[Shell] %s (%lu) \x00b7 Passthrough \x00b7 %s \x00b7 verb=%s \x00b7 %s\r\n",
+                    static_cast<LPCWSTR>(caller), request.callerPid,
+                    request.file, request.verb, static_cast<LPCWSTR>(resolved.reason));
+            }
+            else
+            {
+                message.Format(L"[Shell] %s (%lu) \x00b7 Passthrough \x00b7 %s \x00b7 %s\r\n",
+                    static_cast<LPCWSTR>(caller), request.callerPid,
+                    request.file, static_cast<LPCWSTR>(resolved.reason));
+            }
+            g_GlobalProxy->GetLogInstance()->LogText(message);
+        }
+        return TRUE;
+    }
+
+    response.decision = SHELL_LAUNCH_DECISION_BLOCK;
+    response.errorCode = HRESULT_FACILITY(resolved.error) == FACILITY_WIN32
+        ? HRESULT_CODE(resolved.error) : ERROR_INVALID_PARAMETER;
     return TRUE;
 }
 

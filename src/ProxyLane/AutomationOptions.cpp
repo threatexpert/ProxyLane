@@ -122,7 +122,7 @@ BOOL ParseAutomationOptions(
 		if (argument == _T("--")) break;
 		// Values are opaque; an application's argument may itself be "--help".
 		if (argument == L"--profile" || argument == L"--run" || argument == L"--arguments" ||
-			argument == L"--working-directory" || argument == L"--app-name" || argument == L"--show-window" || argument == L"--shell-pipe" || argument == L"--bootstrap-event") { ++i; continue; }
+			argument == L"--working-directory" || argument == L"--app-name" || argument == L"--show-window" || argument == L"--shell-pipe" || argument == L"--shell-verb" || argument == L"--bootstrap-event") { ++i; continue; }
 		if (argument.CompareNoCase(_T("/?")) == 0 ||
 			argument.CompareNoCase(_T("-?")) == 0 ||
 			argument.CompareNoCase(_T("--help")) == 0)
@@ -198,6 +198,14 @@ BOOL ParseAutomationOptions(
 		{
 			if (!options.shellPipe.IsEmpty() || !ReadOptionValue(i, argc, argv, options.shellPipe, errorMessage, argument) ||
 				options.shellPipe.Left(20) != L"\\\\.\\pipe\\PRCPipeName") { errorMessage = L"Invalid --shell-pipe"; LocalFree(argv); return FALSE; }
+		}
+		else if (argument == L"--shell-verb")
+		{
+			if (!options.shellVerb.IsEmpty() || !ReadOptionValue(i, argc, argv, options.shellVerb, errorMessage, argument))
+			{
+				if (!options.shellVerb.IsEmpty()) errorMessage = L"Duplicate --shell-verb";
+				LocalFree(argv); return FALSE;
+			}
 		}
 		else if (argument == L"--literal-arguments")
 		{
@@ -331,6 +339,7 @@ CString BuildAutomationCommandLine(
 	if (options.shortcut) commandLine += L" --shortcut";
 	if (options.waitExit) commandLine += L" --wait-exit";
 	if (!options.shellPipe.IsEmpty()) commandLine += L" --shell-pipe " + QuoteCommandLineArgument(options.shellPipe);
+	if (!options.shellVerb.IsEmpty()) commandLine += L" --shell-verb " + QuoteCommandLineArgument(options.shellVerb);
 	if (options.literalArguments) commandLine += L" --literal-arguments";
 	if (options.showWindow != -1) { CString show; show.Format(L" --show-window %d", options.showWindow); commandLine += show; }
 

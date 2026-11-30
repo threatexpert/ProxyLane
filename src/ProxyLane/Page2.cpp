@@ -561,12 +561,19 @@ void CPage2::OnProxyFailure(const LPPRCClient client, LPCWSTR processName,
 
 void CPage2::OnHookLogtext(LPHookLogtext log)
 {
+	if (!log) return;
 	CString str;
 
 #ifdef _UNICODE
-	str.Format(_T("pid=%lu: %s\r\n"), log->dwProcessId, log->str);
+	if (log->str[0] == L'[')
+		str.Format(_T("%s\r\n"), log->str);
+	else
+		str.Format(_T("pid=%lu: %s\r\n"), log->dwProcessId, log->str);
 #else
-	str.Format(_T("pid=%lu: %S\r\n"), log->dwProcessId, log->str);
+	if (log->str[0] == L'[')
+		str.Format(_T("%S\r\n"), log->str);
+	else
+		str.Format(_T("pid=%lu: %S\r\n"), log->dwProcessId, log->str);
 #endif
 	AddLogText(str);
 }

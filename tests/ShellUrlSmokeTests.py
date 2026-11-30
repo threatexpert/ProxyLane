@@ -96,7 +96,7 @@ Transport=PLAIN
         wait_for(lambda: 'possible reuse of an existing process detected' in logs(), 'resident browser risk log')
         wait_for(lambda: 'The system accepted the notification request' in logs(), 'notification accepted')
         assert re.search(r'\[Process\] (?:chrome|msedge)\.exe \(\d+\) · Injection succeeded', logs()), logs()
-        assert 'Shell launch failed' not in logs(), logs()
+        assert '[Shell] Failed' not in logs() and '[Shell] Blocked' not in logs() and 'Shell launch failed' not in logs(), logs()
         # The tray click opens the original details dialog, without acting on it.
         USER.PostMessageW(main_window, 0x8000 + 100, 102, 0x400 + 5)
         dialog = wait_for(lambda: next((w for w in windows(owner.pid) if USER.GetDlgItem(w, 1134)), None), 'reuse details')

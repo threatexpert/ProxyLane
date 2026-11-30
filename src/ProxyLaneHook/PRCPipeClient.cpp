@@ -288,6 +288,33 @@ BOOL CPRCPipeClient::PRCShouldInjectNewProcess(LPHookNewProcessInfo lphnpi, bool
 	return hdr.flag == 1;
 }
 
+BOOL CPRCPipeClient::PRCResolveShellLaunch(const ShellLaunchQueryRequest* request, ShellLaunchQueryResponse* response, bool* supported)
+{
+	if (supported) *supported = false;
+	if (!request || !response) return FALSE;
+	ZeroMemory(response, sizeof(*response));
+
+	PRCPipeDataHead hdr = {};
+	hdr.action = PRCPD_RESOLVE_SHELL_LAUNCH;
+	hdr.flag = 0;
+	hdr.dataSize = sizeof(*request);
+
+	if (!WritePipe(&hdr, sizeof(hdr)) || !WritePipe(request, sizeof(*request)))
+		return FALSE;
+
+	if (!ReadPipe(&hdr, sizeof(hdr)) || hdr.action != PRCPD_REPLY)
+		return FALSE;
+
+	if (hdr.flag == 0 && hdr.dataSize == 0)
+		return FALSE;
+
+	if (hdr.flag != 1 || hdr.dataSize != sizeof(*response))
+		return FALSE;
+
+	if (supported) *supported = true;
+	return ReadPipe(response, sizeof(*response));
+}
+
 BOOL CPRCPipeClient::PRCNotifyChildInjectionResult(
 	LPHookNewProcessInfo lphnpi,
 	BOOL succeeded)

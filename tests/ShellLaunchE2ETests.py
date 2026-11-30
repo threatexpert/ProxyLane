@@ -216,18 +216,43 @@ Transport=PLAIN
                     assert output.returncode == 0, output.stdout + output.stderr
                     assert 'hook=1' in wait_file(report)
                     print('PASS:', api, 'non-.exe target accepted by PL', flush=True)
-                invalid = root / 'unsupported.txt'; invalid.write_text('not an executable', encoding='utf-8')
-                for target in (invalid, root / 'missing.lnk'):
+                missing_txt = root / 'missing.txt'
+                broken_url = root / 'broken.url'; broken_url.write_text('[InternetShortcut]\nURL=javascript:alert(1)\n', encoding='utf-8')
+                appinstaller = root / 'blocked.appinstaller'; appinstaller.write_text('<AppInstaller/>', encoding='utf-8')
+                for target in (missing_txt, root / 'missing.lnk', broken_url, appinstaller):
                     output = run_probe([str(probes[64]), '--api', 'shell', '--wait-exit', '--target', str(target)],
                         'failed-' + target.name, True)
-                    assert output.returncode == (6 if target.exists() else 5), (output.returncode, output.stdout, output.stderr)
-                    assert re.search(r'hProcessPID=[1-9][0-9]*', output.stdout), output.stdout
-                    print('PASS: unsupported/missing target goes to PL and fails without Shell fallback:', target.name, flush=True)
+                    assert output.returncode == 1 and re.search(r'hProcessPID=0\b', output.stdout), (target.name, output.returncode, output.stdout, output.stderr)
+                    print('PASS: blocked Shell target fails closed without Shell fallback:', target.name, flush=True)
+
+                batch_report = root / 'shell-bat.txt'
+                batch_target = root / 'run_probe.bat'
+                batch_target.write_text(f'@"{probes[64]}" --record "{batch_report}" %*\r\n', encoding='utf-8')
+                output = run_probe([str(probes[64]), '--api', 'shell', '--wait-exit', '--target', str(batch_target),
+                    '--args', '"batch arg"'], 'shell-bat', True)
+                assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
+                bat_recorded = wait_file(batch_report)
+                assert 'hook=1' in bat_recorded and '"batch arg"' in bat_recorded, bat_recorded
+
+                file_url_report = root / 'shell-file-url.txt'
+                file_url_bat = root / 'run_probe_url.bat'
+                file_url_bat.write_text(f'@"{probes[64]}" --record "{file_url_report}"\r\n', encoding='utf-8')
+                file_url = root / 'local.url'
+                file_url.write_text('[InternetShortcut]\nURL=' + file_url_bat.as_uri() + '\n', encoding='utf-8')
+                output = run_probe([str(probes[64]), '--api', 'shell', '--wait-exit', '--target', str(file_url)], 'shell-url-file', True)
+                assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
+                assert 'hook=1' in wait_file(file_url_report)
+
+                unknown_doc = root / 'sample.plunknown999'; unknown_doc.write_text('document data', encoding='utf-8')
+                output = run_probe([str(probes[64]), '--api', 'shell', '--verb', 'pl-noassoc', '--target', str(unknown_doc)], 'passthrough-doc', True)
+                assert output.returncode == 1 and 'Shell result=0 error=1155' in output.stdout, (output.returncode, output.stdout, output.stderr)
+
                 from AppLauncherE2ETests import launcher_log
-                logs = launcher_log(owner, ('missing.lnk',))
-                assert 'unsupported.txt' in logs and 'missing.lnk' in logs, logs
+                logs = launcher_log(owner, ('Passthrough',))
+                assert 'missing.lnk' in logs and 'broken.url' in logs and 'sample.plunknown999' in logs and '[Shell]' in logs and 'Passthrough' in logs, logs
+                assert not re.search(r'pid=\d+:\s*\[Shell\]', logs), logs
                 (root / 'shell-failures.log').write_text(logs, encoding='utf-8')
-                print('PASS: launch failures are visible in the main PL runtime log', flush=True)
+                print('PASS: .bat/.url resolve and inject through PL, passthrough docs log audit trail, missing/script/bad-url block', flush=True)
                 select_dir = root / 'select-folder'; select_dir.mkdir(exist_ok=True)
                 sample_zip = select_dir / 'sample.zip'; sample_zip.write_bytes(b'PK\x05\x06' + b'\x00' * 18)
                 user32 = ctypes.WinDLL('user32')
@@ -256,9 +281,12 @@ Transport=PLAIN
                             *close_args], f'{bits}-{api}-file-folder', True)
                         assert output.returncode == 0 and 'Shell result=1 error=0' in output.stdout, (output.returncode, output.stdout, output.stderr)
                         if is_default_desktop: assert 'ExplorerClosed=1' in output.stdout, output.stdout
+                        idlist_bat_report = select_dir / f'{bits}-{api}-idlist-bat.txt'
+                        idlist_bat = select_dir / f'{bits}-{api}-idlist.bat'
+                        idlist_bat.write_text(f'@"{probes[64]}" --record "{idlist_bat_report}"\r\n', encoding='utf-8')
                         output = run_probe([str(probes[bits]), '--api', api, '--idlist', '--verb-null', '--wait-exit',
-                            '--target', str(sample_zip)], f'{bits}-{api}-idlist-zip', True)
-                        assert output.returncode == 6 and re.search(r'hProcessPID=[1-9][0-9]*', output.stdout), (output.returncode, output.stdout, output.stderr)
+                            '--target', str(idlist_bat)], f'{bits}-{api}-idlist-bat', True)
+                        assert output.returncode == 0 and 'hook=1' in wait_file(idlist_bat_report), (output.returncode, output.stdout, output.stderr)
                         output = run_probe([str(probes[bits]), '--api', api, '--idlist-null', '--verb-null'],
                             f'{bits}-{api}-idlist-null', True)
                         assert output.returncode == 1 and 'Shell result=0 error=87' in output.stdout, (output.returncode, output.stdout, output.stderr)
@@ -271,7 +299,7 @@ Transport=PLAIN
                 assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
                 recorded = wait_file(idlist_exe_log)
                 assert 'hook=1' in recorded, recorded
-                print('PASS: 32/64-bit SEE_MASK_IDLIST folders pass through, executables route via PL, and zip/NULL/INVOKEIDLIST fail closed', flush=True)
+                print('PASS: 32/64-bit SEE_MASK_IDLIST folders pass through, executables/scripts route via PL, and NULL/INVOKEIDLIST fail closed', flush=True)
                 if args.shortcuts_only: return
             for bits in (32, 64):
                 modes = [("com", []), ("invoke", ["--invoke"]), ("shell", [])]

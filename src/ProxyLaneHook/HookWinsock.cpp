@@ -2317,7 +2317,7 @@ static bool BuildAppsFolderHelper(const AppLauncherHostInfo& host, const CString
 HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR directory, LPCWSTR verb,
 	int show, std::wstring& helper, std::wstring& command)
 {
-	if (!m_psi.bHookCreateProcess || (verb && *verb && _wcsicmp(verb, L"open") && _wcsicmp(verb, L"runas"))) return S_FALSE;
+	if (!m_psi.bHookCreateProcess) return S_FALSE;
 	if (!file || !*file || show < 0 || show > 11) return E_INVALIDARG;
 	AppLauncherHostInfo host = {};
 	CString pipe;
@@ -2326,6 +2326,7 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	std::wstring target(file), resolved;
 	if (ShellLaunchHooks::ResolveFile(file, directory, resolved)) target.swap(resolved);
 	if (ShellLaunchHooks::IsHelper(target.c_str(), host.executable)) return S_FALSE;
+	const bool standardVerb = !verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"runas");
 	const WCHAR appsFolder[] = L"shell:AppsFolder\\";
 	const bool packaged = !_wcsnicmp(target.c_str(), appsFolder, _countof(appsFolder)-1) &&
 		AppLauncherProtocol::ValidAumid(target.c_str()+_countof(appsFolder)-1);
@@ -2337,7 +2338,11 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	// activation-only lifetime; waiting for the packaged app would hang installers
 	// which wait for Explorer before signalling the newly activated app.
 	if (AppLauncherProtocol::ParseExplorerLaunch(target.c_str(), originalCommand.c_str(), aumid))
+	{
+		if (!standardVerb) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 		return BuildAppsFolderHelper(host, pipe, aumid, command) ? S_OK : E_FAIL;
+	}
+	if (packaged && !standardVerb) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 	WCHAR cwd[32768] = {};
 	DWORD length = directory && *directory ? GetFullPathNameW(directory, _countof(cwd), cwd, NULL) : GetCurrentDirectoryW(_countof(cwd), cwd);
 	if (!length || length >= _countof(cwd)) return E_INVALIDARG;
@@ -2345,17 +2350,50 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	wcsncpy_s(child.szAppPath, target.c_str(), _TRUNCATE);
 	CPRCPipeClient client;
 	if (!client.Connect(GetPRCPipeName())) return HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
-	// Only an actual image can be excluded by its own path here. A link, document
-	// or unresolved name must reach PL; matching its wrapper name against an EXE
-	// inclusion rule would otherwise silently release it back to Explorer.
-	DWORD binaryType = 0;
-	if (GetBinaryTypeW(target.c_str(), &binaryType)) {
-		bool replied = false;
-		if (!client.PRCShouldInjectNewProcess(&child, false, true, &replied))
-			return replied ? S_FALSE : HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
+
+	bool resolvedByHost = false;
+	const size_t argsLen = args ? wcslen(args) : 0;
+	const size_t verbLen = verb ? wcslen(verb) : 0;
+	if (!packaged && target.size() < _countof(((ShellLaunchQueryRequest*)0)->file) &&
+		argsLen < _countof(((ShellLaunchQueryRequest*)0)->parameters) &&
+		length < _countof(((ShellLaunchQueryRequest*)0)->directory) &&
+		verbLen < _countof(((ShellLaunchQueryRequest*)0)->verb))
+	{
+		std::unique_ptr<ShellLaunchQueryRequest> query(new (std::nothrow) ShellLaunchQueryRequest());
+		if (!query) return E_OUTOFMEMORY;
+		query->callerPid = GetCurrentProcessId();
+		query->show = show;
+		wcsncpy_s(query->file, target.c_str(), _TRUNCATE);
+		if (args && *args) wcsncpy_s(query->parameters, args, _TRUNCATE);
+		wcsncpy_s(query->directory, cwd, _TRUNCATE);
+		if (verb && *verb) wcsncpy_s(query->verb, verb, _TRUNCATE);
+		ShellLaunchQueryResponse response = {};
+		bool supported = false;
+		if (client.PRCResolveShellLaunch(query.get(), &response, &supported))
+		{
+			resolvedByHost = true;
+			if (response.decision == SHELL_LAUNCH_DECISION_PASSTHROUGH) return S_FALSE;
+			if (response.decision == SHELL_LAUNCH_DECISION_BLOCK)
+				return HRESULT_FROM_WIN32(response.errorCode ? response.errorCode : ERROR_NOT_SUPPORTED);
+		}
+		else if (supported)
+		{
+			return HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
+		}
+	}
+	if (!resolvedByHost)
+	{
+		if (!standardVerb) return S_FALSE;
+		// Fallback for hosts that do not advertise PRCPD_RESOLVE_SHELL_LAUNCH.
+		DWORD binaryType = 0;
+		if (GetBinaryTypeW(target.c_str(), &binaryType)) {
+			bool replied = false;
+			if (!client.PRCShouldInjectNewProcess(&child, false, true, &replied))
+				return replied ? S_FALSE : HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
+		}
 	}
 	// Let the same PL launch entry point handle every target, including links,
-	// scripts and unsupported names. Failure must never fall back to Explorer.
+	// associations and scripts. Failure must never fall back to Explorer silently.
 	command = L"--auto --profile " + ShellLaunchHooks::Quote(host.profile) + L" --wait-exit --literal-arguments --run " +
 		ShellLaunchHooks::Quote(target) + L" --working-directory " + ShellLaunchHooks::Quote(cwd);
 	if (packaged) command += L" --packaged";
@@ -2363,14 +2401,22 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	// Ordinary helpers also report association/URL resolution failures to this host.
 	command += L" --shell-pipe " + ShellLaunchHooks::Quote(static_cast<LPCWSTR>(CStringW(pipe)));
 	if (verb && !_wcsicmp(verb, L"runas")) command += L" --elevated";
+	else if (verb && *verb && _wcsicmp(verb, L"open")) command += L" --shell-verb " + ShellLaunchHooks::Quote(verb);
 	if (args && *args) command += L" -- " + std::wstring(args);
 	return command.size() + helper.size() + 4 < 32767 ? S_OK : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
 }
 
 void CHookWinsock::LogShellLaunchFailure(LPCWSTR file, HRESULT error)
 {
+	WCHAR processPath[MAX_PATH] = {};
+	const DWORD len = GetModuleFileNameW(NULL, processPath, _countof(processPath));
+	if (!len || len >= _countof(processPath)) wcscpy_s(processPath, L"Unknown process");
+	LPCWSTR processName = wcsrchr(processPath, L'\\');
+	processName = processName ? processName + 1 : processPath;
+
 	CString message;
-	message.Format(L"Shell launch blocked: target=\"%s\", error=0x%08lX; no direct fallback.", file ? file : L"(no file)", error);
+	message.Format(L"[Shell] %s (%lu) \x00b7 Blocked \x00b7 %s \x00b7 error=0x%08lX \x00b7 no direct fallback",
+		processName, GetCurrentProcessId(), file ? file : L"(no file)", error);
 	OutputDebugStringW(message);
 	CScopedCriticalSection lock(&m_RequestPipeLock);
 	if (EnsureRequestPipe() && !m_RequestPipe.PRCLogtext(message)) m_RequestPipe.Disconnect();

@@ -234,24 +234,37 @@ BOOL CProxyLaneApp::InitInstance()
 		}
 	}
 
-	// Resolve URL associations in the caller's environment, before handing the
-	// actual browser to the GUI's normal injected launch and reuse observation.
+	// Resolve non-executable Shell associations (URL schemes, .url files, local documents, scripts)
+	// in the helper's caller environment before forwarding the real executable to the GUI.
+	const bool shellHelperContext = m_automationOptions.waitExit &&
+		m_automationOptions.literalArguments && !m_automationOptions.shellPipe.IsEmpty();
 	if (m_automationOptions.enabled && !m_automationOptions.packaged &&
-		ShellUrlLaunch::IsWebUrl(m_automationOptions.targetPath))
+		(ShellUrlLaunch::IsUriTarget(m_automationOptions.targetPath) || shellHelperContext))
 	{
-		CString executable, arguments;
-		HRESULT resolved = m_automationOptions.initialArguments.IsEmpty() && m_automationOptions.targetArguments.empty()
-			? ShellUrlLaunch::Resolve(m_automationOptions.targetPath, executable, arguments) : E_INVALIDARG;
-		if (FAILED(resolved) || LaunchShortcut::IsProxyLaneExecutable(executable))
+		const ShellUrlLaunch::TargetResolution resolution = ShellUrlLaunch::ResolveShellTarget(
+			m_automationOptions.targetPath, m_automationOptions.shellVerb, m_automationOptions.initialArguments);
+		if (resolution.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE)
 		{
-			const DWORD error = FAILED(resolved) ? (HRESULT_FACILITY(resolved) == FACILITY_WIN32 ? HRESULT_CODE(resolved) : ERROR_NOT_SUPPORTED) : ERROR_INVALID_NAME;
+			if (LaunchShortcut::IsProxyLaneExecutable(resolution.executable))
+			{
+				LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, ERROR_INVALID_NAME);
+				m_automationExitCode = AUTOMATION_EXIT_TARGET_INVALID;
+				return FALSE;
+			}
+			m_automationOptions.targetPath = resolution.executable;
+			m_automationOptions.initialArguments = resolution.arguments;
+			m_automationOptions.literalArguments = TRUE;
+			m_automationOptions.shellVerb.Empty();
+		}
+		else if (resolution.disposition == ShellUrlLaunch::TARGET_BLOCK ||
+			resolution.disposition == ShellUrlLaunch::TARGET_PASSTHROUGH)
+		{
+			const DWORD error = HRESULT_FACILITY(resolution.error) == FACILITY_WIN32
+				? HRESULT_CODE(resolution.error) : ERROR_NOT_SUPPORTED;
 			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, error);
 			m_automationExitCode = AUTOMATION_EXIT_TARGET_INVALID;
 			return FALSE;
 		}
-		m_automationOptions.targetPath = executable;
-		m_automationOptions.initialArguments = arguments;
-		m_automationOptions.literalArguments = TRUE;
 	}
 
 	// Shell's runas has already performed UAC. Keep this token for the real

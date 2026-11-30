@@ -581,6 +581,33 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
                 if(!WritePipe(hPipe,&hdr,sizeof(hdr)) || !WritePipe(hPipe,&result,sizeof(result)))goto SEC_ERROR;
             }
             break;
+		case PRCPD_RESOLVE_SHELL_LAUNCH:
+			{
+				if (hdr.dataSize != sizeof(ShellLaunchQueryRequest))
+					goto SEC_ERROR;
+				std::unique_ptr<ShellLaunchQueryRequest> request(new (std::nothrow) ShellLaunchQueryRequest());
+				if (!request)
+					goto SEC_ERROR;
+				if (!ReadPipe(hPipe, request.get(), sizeof(*request)))
+					goto SEC_ERROR;
+				request->file[_countof(request->file) - 1] = L'\0';
+				request->parameters[_countof(request->parameters) - 1] = L'\0';
+				request->directory[_countof(request->directory) - 1] = L'\0';
+				request->verb[_countof(request->verb) - 1] = L'\0';
+				if (pipeClientPid) request->callerPid = pipeClientPid;
+
+				ShellLaunchQueryResponse response = {};
+				const BOOL handled = !m_bExitThread &&
+					m_pPRC->m_pGlobalProxy->GetLogInstance()->ResolveShellLaunchDecision(*request, response);
+				hdr.action = PRCPD_REPLY;
+				hdr.flag = handled ? 1 : 0;
+				hdr.dataSize = handled ? sizeof(response) : 0;
+				if (!WritePipe(hPipe, &hdr, sizeof(hdr)))
+					goto SEC_ERROR;
+				if (handled && !WritePipe(hPipe, &response, sizeof(response)))
+					goto SEC_ERROR;
+			}
+			break;
 		case PRCPD_SHOULD_INJECT_NEW_PROCESS:
 			{
 				HookProcessCreationNotice notice;

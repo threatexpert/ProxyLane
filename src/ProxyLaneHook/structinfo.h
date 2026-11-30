@@ -431,6 +431,29 @@ struct HookBlockedIPv6Info
 // UDP uses the same fixed-width payload, with its own pipe action.
 typedef HookBlockedIPv6Info HookBlockedUdpInfo;
 
+enum ShellLaunchDecisionKind
+{
+	SHELL_LAUNCH_DECISION_USE_HELPER = 0,
+	SHELL_LAUNCH_DECISION_PASSTHROUGH = 1,
+	SHELL_LAUNCH_DECISION_BLOCK = 2
+};
+
+struct ShellLaunchQueryRequest
+{
+	DWORD callerPid;
+	INT show;
+	WCHAR file[2048];
+	WCHAR parameters[2048];
+	WCHAR directory[MAX_PATH];
+	WCHAR verb[64];
+};
+
+struct ShellLaunchQueryResponse
+{
+	DWORD decision;
+	DWORD errorCode;
+};
+
 #pragma warning(push)
 #pragma warning(disable : 4200)
 typedef struct _tagHookLogtext
@@ -462,6 +485,7 @@ typedef struct _tagHookLogtext
 #define PRCPD_QUIC_STATUS 17
 #define PRCPD_BLOCKED_UDP 18
 #define PRCPD_LAUNCH_PACKAGED_APP 19
+#define PRCPD_RESOLVE_SHELL_LAUNCH 20
 
 #pragma pack(pop)
 

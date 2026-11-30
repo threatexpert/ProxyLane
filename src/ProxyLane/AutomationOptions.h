@@ -42,6 +42,7 @@ struct AutomationOptions
 	std::vector<CString> targetArguments;
 	CString bootstrapEventName;
 	CString shellPipe; // Shell runas helper already owns the requested elevated token.
+	CString shellVerb;
 };
 
 BOOL ParseAutomationOptions(

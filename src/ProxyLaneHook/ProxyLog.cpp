@@ -22,6 +22,13 @@ BOOL CProxyLog::LaunchAppFromShell(const AppLauncherRequest& request, AppLaunche
     return FALSE;
 }
 
+BOOL CProxyLog::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response)
+{
+    for (IProxyLog* p = m_pNext; p; p = p->m_pNext)
+        if (p->ResolveShellLaunchDecision(request, response)) return TRUE;
+    return FALSE;
+}
+
 CProxyLog::CProxyLog(void)
 {
 	ATLASSERT(g_pProxyLog == NULL);

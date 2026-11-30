@@ -282,6 +282,7 @@ public:
 	AppLaunchResult LaunchPackagedAppById(LPCTSTR aumid, const CString& arguments, AppLauncherResult* outcome = NULL, AutomationProcessIdentity* process = NULL);
 	BOOL GetAppLauncherHostInfo(AppLauncherHostInfo* info) override;
 	BOOL LaunchAppFromShell(const AppLauncherRequest& request, AppLauncherResult& result) override;
+	BOOL ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response) override;
 	AppLaunchResult LaunchInteractiveApplication(const InstalledApplications::Application& app,
 		AppLaunchElevationMode elevationMode = APP_LAUNCH_ELEVATION_AUTO,
 		const RecentApplications::Entry* saved = NULL);

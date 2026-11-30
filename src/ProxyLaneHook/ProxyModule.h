@@ -250,6 +250,7 @@ public:
 	{
 		OnConnectionFailure(client, processName, STAGE_CONNECT, error);
 	}
+	virtual BOOL ResolveShellLaunchDecision(const ShellLaunchQueryRequest&, ShellLaunchQueryResponse&) { return FALSE; }
 };
 
 
