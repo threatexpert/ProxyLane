@@ -22,6 +22,7 @@
 #include "DnsQueryPolicy.h"
 #include "DeferredMitigationPolicy.h"
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
