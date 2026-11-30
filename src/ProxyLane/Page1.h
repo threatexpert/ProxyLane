@@ -185,7 +185,7 @@ public:
 
 	BOOL GetSettings(OUT LPProxyInfo lpPI);
 	BOOL LoadProfileByName(LPCTSTR profileName);
-	BOOL StartProxy(BOOL showErrors);
+	BOOL StartProxy(BOOL showErrors, CString* failureReason = NULL);
 	BOOL StartProxyFromUi();
 	BOOL StopProxy();
 	BOOL IsProxyRunning() const;

@@ -1491,7 +1491,7 @@ BOOL CPage1::ConfirmDiscardUnsavedChanges()
 	return TRUE;
 }
 
-BOOL CPage1::StartProxy(BOOL showErrors)
+BOOL CPage1::StartProxy(BOOL showErrors, CString* failureReason)
 {
 	if (m_proxyController.IsRunning())
 		return TRUE;
@@ -1518,13 +1518,17 @@ BOOL CPage1::StartProxy(BOOL showErrors)
 	ProxySettingsInfo runtimeSettings;
 	if (!GetRoute(&proxyInfo, &chain))
 	{
+		if (failureReason) *failureReason = SettingsValidationMessage();
 		if (showErrors)
 			MessageBox(SettingsValidationMessage(),
 				Localization::Get(_T("proxy.start_failed_title")), MB_ICONERROR);
 		return FALSE;
 	}
 	if (!ValidateDnsRedirectSettings(showErrors))
+	{
+		if (failureReason) *failureReason = Localization::Get(L"profile.invalid_redirect_dns");
 		return FALSE;
+	}
 
 	CMainTab *pParent = g_MainTab;
 	CPage2 *pPage2 = pParent->GetPage2();
@@ -1561,9 +1565,10 @@ BOOL CPage1::StartProxy(BOOL showErrors)
 		CSingleLock runtimeLock(&m_runtimeLock, TRUE);
 		m_runtimeSettingsValid = FALSE;
 	}
+	const CString detail = m_proxyController.GetLastErrorText();
+	if (failureReason) *failureReason = detail.IsEmpty() ? Localization::Get(L"proxy.start_failed") : detail;
 	if (showErrors)
 	{
-		CString detail = m_proxyController.GetLastErrorText();
 		CString message = detail.IsEmpty()
 			? Localization::Get(_T("proxy.start_failed"))
 			: Localization::Format(_T("proxy.start_failed_detail"),

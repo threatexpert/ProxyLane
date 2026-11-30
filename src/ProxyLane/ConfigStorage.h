@@ -16,6 +16,7 @@ public:
 };
 CString Path();
 CString PortablePath();
+CString PathForExecutable(const CString& executable);
 CString UserPath();
 CString Directory(const CString& path);
 bool Initialize();

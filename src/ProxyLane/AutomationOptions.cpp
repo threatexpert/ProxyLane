@@ -100,6 +100,17 @@ static BOOL ReadOptionValue(
 	return TRUE;
 }
 
+BOOL ReadLogonProfile(int argc, LPWSTR const* argv, CString& profile)
+{
+	profile.Empty();
+	if (argc != 4 || _wcsicmp(argv[1], L"--logon-start") || _wcsicmp(argv[2], L"--profile"))
+		return FALSE;
+	const CString name(argv[3]);
+	if (name.IsEmpty() || name.FindOneOf(L"\r\n") >= 0) return FALSE;
+	profile = name;
+	return TRUE;
+}
+
 BOOL ParseAutomationOptions(
 	LPCWSTR commandLine,
 	AutomationOptions& options,
@@ -114,6 +125,15 @@ BOOL ParseAutomationOptions(
 	{
 		errorMessage = _T("CommandLineToArgvW failed");
 		return FALSE;
+	}
+	// The Run entry has its own grammar. Profile names are opaque, including "--help".
+	if (argc >= 2 && !_wcsicmp(argv[1], L"--logon-start"))
+	{
+		options.logonStart = TRUE;
+		// Even an incomplete Run command opens the tray to report the error.
+		ReadLogonProfile(argc, argv, options.profileName);
+		LocalFree(argv);
+		return TRUE;
 	}
 	for (int i = 1; i < argc; ++i)
 	{

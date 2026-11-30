@@ -28,6 +28,7 @@ struct AutomationOptions
 
 	BOOL enabled;
 	BOOL showHelp;
+	BOOL logonStart = FALSE;
 	CString profileName;
 	CString targetPath;
 	CString applicationName;
@@ -45,6 +46,7 @@ struct AutomationOptions
 	CString shellVerb;
 };
 
+BOOL ReadLogonProfile(int argc, LPWSTR const* argv, CString& profile);
 BOOL ParseAutomationOptions(
 	LPCWSTR commandLine,
 	AutomationOptions& options,

@@ -12,6 +12,7 @@ public:
 	virtual ~CPage5();
 
 	enum { IDD = IDD_Page5 };
+	void RefreshLogonStartup();
 
 protected:
 	CToolTipCtrl m_projectTooltip;
@@ -23,6 +24,10 @@ protected:
  CCardFrame m_configCard, m_preferencesCard;
  CFont m_smallFont, m_boldFont;
  CStatic m_storageMode, m_storagePath, m_transferTitle, m_transferInfo;
+ CToggleButton m_logonCheck;
+ CStatic m_logonTitle, m_logonSubtitle;
+ CStatic m_logonProfile, m_logonPath, m_logonDetail;
+ afx_msg void OnLogonClick();
  CStatic m_downloadLabel;
  CLinkCtrl m_downloadLink, m_updateInfo;
  AsyncSnapshot<CString> m_updateQuery;

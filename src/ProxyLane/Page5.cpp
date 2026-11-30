@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #include "ProxyLane.h"
 #include "Page5.h"
+#include "LogonStartup.h"
+#include "LaunchShortcut.h"
 #include "AppVersion.h"
 #include "Localization.h"
 #include "ConfigStorage.h"
@@ -15,6 +17,7 @@ IMPLEMENT_DYNAMIC(CPage5, CModernDialog)
 
 namespace
 {
+	enum { LogonProfileId = 0x2533, LogonPathId, LogonDetailId, LogonTitleId, LogonSubtitleId };
 	LPCTSTR kProjectUrl = _T("https://github.com/threatexpert/ProxyLane");
 }
 
@@ -32,6 +35,7 @@ CPage5::~CPage5()
 void CPage5::DoDataExchange(CDataExchange* dataExchange)
 {
 	CModernDialog::DoDataExchange(dataExchange);
+	DDX_Control(dataExchange, IDC_LOGON_STARTUP, m_logonCheck);
 	DDX_Control(dataExchange, IDC_COMBO_LANGUAGE, m_languageCombo);
 	DDX_Control(dataExchange, IDC_STATIC_OPEN_SOURCE_GROUP, m_openSourceCard);
 }
@@ -84,6 +88,24 @@ BOOL CPage5::OnInitDialog()
  CString mode = Localization::Get(ConfigStorage::Path().CompareNoCase(ConfigStorage::PortablePath()) == 0 ? L"settings.portable_short" : L"settings.user_short");
  m_storageMode.Create(Localization::Get(L"settings.location") + L" · " + mode, child | SS_NOPREFIX, CRect(), this, 0x2521);
  m_storagePath.Create(ConfigStorage::Path(), child | SS_NOPREFIX | SS_PATHELLIPSIS, CRect(), this, 0x2522);
+ const CString logonTitle = Localization::Get(L"logon.title");
+ m_logonCheck.SetWindowText(logonTitle);
+ m_logonTitle.Create(logonTitle, child | SS_NOPREFIX, CRect(), this, LogonTitleId);
+ m_logonSubtitle.Create(Localization::Get(L"logon.subtitle"), child | SS_NOPREFIX, CRect(), this, LogonSubtitleId);
+ m_logonTitle.SetFont(&m_uiFont);
+ m_logonSubtitle.SetFont(&m_smallFont);
+ m_logonProfile.Create(L"", child | SS_NOPREFIX | SS_ENDELLIPSIS | SS_NOTIFY, CRect(), this, LogonProfileId);
+ m_logonPath.Create(L"", child | SS_NOPREFIX | SS_PATHELLIPSIS | SS_NOTIFY, CRect(), this, LogonPathId);
+ m_logonDetail.Create(L"", child | SS_NOPREFIX, CRect(), this, LogonDetailId);
+ m_logonCheck.SetFont(&m_uiFont);
+ m_logonProfile.SetFont(&m_smallFont);
+ m_logonPath.SetFont(&m_smallFont);
+ m_logonDetail.SetFont(&m_smallFont);
+ if (m_projectTooltip.GetSafeHwnd()) {
+  m_projectTooltip.AddTool(&m_logonCheck, L" ");
+  m_projectTooltip.AddTool(&m_logonProfile, L" ");
+  m_projectTooltip.AddTool(&m_logonPath, L" ");
+ }
  m_updateInfo.Create(L"", child | LWS_RIGHT, CRect(), this, 0x2524);
  m_updateInfo.SetFont(&m_uiFont);
  m_transferTitle.Create(Localization::Get(L"settings.transfer"), child | SS_NOPREFIX, CRect(), this, 0x2526);
@@ -116,6 +138,7 @@ BOOL CPage5::PreTranslateMessage(MSG* message)
 }
 
 BEGIN_MESSAGE_MAP(CPage5, CModernDialog)
+ ON_BN_CLICKED(IDC_LOGON_STARTUP, &CPage5::OnLogonClick)
  ON_WM_VSCROLL()
  ON_WM_MOUSEWHEEL()
  ON_WM_TIMER()
@@ -130,6 +153,69 @@ BEGIN_MESSAGE_MAP(CPage5, CModernDialog)
  ON_NOTIFY(NM_RETURN, 0x2524, &CPage5::OnUpdateLink)
 	ON_CBN_SELCHANGE(IDC_COMBO_LANGUAGE, &CPage5::OnLanguageChanged)
 END_MESSAGE_MAP()
+
+void CPage5::RefreshLogonStartup()
+{
+    if (!m_logonCheck.GetSafeHwnd()) return;
+    LogonStartup::Entry entry;
+    const LONG status = LogonStartup::Read(entry);
+    const CString running = g_MainTab->GetRunningProfileName();
+    m_logonCheck.SetCheck(entry.present ? BST_CHECKED : BST_UNCHECKED);
+    m_logonCheck.EnableWindow(entry.present || (status == ERROR_SUCCESS && !running.IsEmpty()));
+
+    const CString profile = entry.profile.IsEmpty() ? CString() : Localization::Format(L"logon.profile", (LPCTSTR)entry.profile);
+    CString detail;
+    if (status != ERROR_SUCCESS) {
+        detail = Localization::Format(L"logon.read_error", (LPCTSTR)ConfigStorage::ErrorText(status));
+    } else if (entry.present) {
+        if (entry.executable.CompareNoCase(LaunchShortcut::ExecutablePath()))
+            detail = Localization::Get(L"logon.other_path") + L"\r\n";
+        const DWORD attributes = GetFileAttributes(entry.executable);
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            detail += ConfigStorage::ErrorText(error) + L"\r\n";
+        } else if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+            detail += Localization::Get(L"logon.invalid_path") + L"\r\n";
+        } else {
+            const CString problem = LogonStartup::ProfileProblem(ConfigStorage::PathForExecutable(entry.executable), entry.profile);
+            if (!problem.IsEmpty()) detail += problem + L"\r\n";
+        }
+    } else if (running.IsEmpty()) {
+        detail = Localization::Get(L"logon.need_profile");
+    }
+    detail.TrimRight();
+    m_logonProfile.SetWindowText(profile);
+    m_logonPath.SetWindowText(profile.IsEmpty() || entry.executable.IsEmpty() ? entry.executable : L"·  " + entry.executable);
+    if (m_projectTooltip.GetSafeHwnd()) {
+        CString tip = detail;
+        if (entry.present) tip = Localization::Get(L"logon.update");
+        else if (status == ERROR_SUCCESS && !running.IsEmpty())
+            tip = Localization::Format(L"logon.will_use", (LPCTSTR)running);
+        m_projectTooltip.UpdateTipText(tip, &m_logonCheck);
+        m_projectTooltip.UpdateTipText(profile, &m_logonProfile);
+        m_projectTooltip.UpdateTipText(entry.executable, &m_logonPath);
+    }
+    m_logonDetail.SetWindowText(detail);
+    LayoutAboutPage();
+}
+
+void CPage5::OnLogonClick()
+{
+    const bool enable = m_logonCheck.GetCheck() == BST_CHECKED;
+    LogonStartup::Entry entry;
+    LONG status = LogonStartup::Read(entry);
+    if (enable && status == ERROR_SUCCESS && !entry.present) {
+        const CString profile = g_MainTab->GetRunningProfileName();
+        if (!profile.IsEmpty()) status = LogonStartup::Enable(LaunchShortcut::ExecutablePath(), profile);
+    } else if (!enable && entry.present) {
+        status = LogonStartup::Disable();
+    }
+    RefreshLogonStartup();
+    if (status != ERROR_SUCCESS) {
+        const CString reason = status == ERROR_FILENAME_EXCED_RANGE ? Localization::Get(L"logon.too_long") : ConfigStorage::ErrorText(status);
+        MessageBox(reason, Localization::Get(L"logon.title"), MB_ICONERROR);
+    }
+}
 
 void CPage5::OnLanguageChanged()
 {
@@ -209,6 +295,9 @@ BOOL CPage5::UsesSecondaryText(UINT controlId) const
 	if (controlId == 0x2522 || controlId == 0x2524 || controlId == 0x2527 || controlId == 0x2528) return TRUE;
 	switch (controlId)
 	{
+	case LogonPathId:
+	case LogonSubtitleId:
+	case LogonDetailId:
 	case IDC_STATIC_ABOUT_VERSION:
 	case IDC_STATIC_ABOUT_TAGLINE:
 	case IDC_STATIC_PROJECT_LABEL:
@@ -278,6 +367,29 @@ void CPage5::LayoutAboutPage()
  y += S(8);
  place(0x2530, x, cardTop, width, y - cardTop);
  y += S(10); cardTop = y; y += titleH;
+ const int toggleWidth = S(32), labelWidth = max(1, inner - toggleWidth - gap);
+ const int subtitleHeight = detailHeight(LogonSubtitleId, labelWidth);
+ const int rowHeight = S(22) + subtitleHeight;
+ place(LogonTitleId, x + pad, y, labelWidth, S(22));
+ place(LogonSubtitleId, x + pad, y + S(22), labelWidth, subtitleHeight);
+ place(IDC_LOGON_STARTUP, right - toggleWidth, y, toggleWidth, rowHeight);
+ y += rowHeight + S(3);
+ CString profile;
+ m_logonProfile.GetWindowText(profile);
+ const bool hasPath = m_logonPath.GetWindowTextLength() > 0;
+ CClientDC dc(this);
+ CFont* previous = dc.SelectObject(&m_smallFont);
+ const int profileWidth = min(hasPath ? inner / 2 : inner, dc.GetTextExtent(profile).cx + (profile.IsEmpty() ? 0 : S(2)));
+ dc.SelectObject(previous);
+ const int pathOffset = profileWidth + (profileWidth && hasPath ? gap : 0);
+ const int summaryHeight = profileWidth || hasPath ? S(20) : 0;
+ place(LogonProfileId, x + pad, y, profileWidth, summaryHeight);
+ place(LogonPathId, x + pad + pathOffset, y, inner - pathOffset, summaryHeight);
+ y += summaryHeight;
+ const int statusHeight = detailHeight(LogonDetailId, inner);
+ place(LogonDetailId, x + pad, y, inner, statusHeight);
+ y += statusHeight;
+ y += gap;
  place(IDC_STATIC_LANGUAGE_LABEL, x + pad, y + S(12), inner - S(190), S(20));
  place(IDC_COMBO_LANGUAGE, right - S(172), y + S(7), S(172), S(200));
  m_languageCombo.SetItemHeight(-1, S(24));

@@ -44,10 +44,14 @@ protected:
 	UINT m_fileDragGeneration;
 	BOOL m_confirmingExit = FALSE;
 	BOOL m_stayInTray = FALSE;
+	bool m_firstLogonTrayOpen = false;
+	CString m_pendingLogonError;
+	void OpenFromTray();
+	afx_msg LRESULT OnLogonStart(WPARAM, LPARAM);
 	HANDLE m_automationTarget = NULL;
 	HANDLE m_automationWait = NULL;
 	static VOID CALLBACK AutomationTargetExited(PVOID context, BOOLEAN timedOut);
-	enum TrayNoticeKind { TRAY_NOTICE_NONE, TRAY_NOTICE_LAUNCH, TRAY_NOTICE_BROWSER };
+	enum TrayNoticeKind { TRAY_NOTICE_NONE, TRAY_NOTICE_LAUNCH, TRAY_NOTICE_BROWSER, TRAY_NOTICE_LOGON };
 	TrayNoticeKind m_trayNoticeKind = TRAY_NOTICE_NONE;
 	CString m_pendingBrowserNotice;
 	std::deque<CString> m_pendingLaunchNotices;

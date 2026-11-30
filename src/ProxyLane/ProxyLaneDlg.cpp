@@ -6,6 +6,8 @@
 #include "ProxyLaneDlg.h"
 #include "AppVersion.h"
 #include "Localization.h"
+#include "LogonStartup.h"
+#include "ConfigStorage.h"
 #include "PackagedAppSupport.h"
 #include "ExitCleanupDialog.h"
 #include "ProcessActions.h"
@@ -22,6 +24,7 @@
 
 #define WM_SHELLICON_NOTIFY				(WM_APP+100)
 #define WM_AUTOMATION_START				(WM_APP+101)
+#define WM_LOGON_START (WM_APP + 112)
 #define WM_AUTOMATION_TARGET_EXITED       (WM_APP+111)
 #define WM_DEFERRED_FILE_DRAG_LEAVE		(WM_APP+310)
 UINT s_uTaskbarRestart = -1;
@@ -573,6 +576,7 @@ BEGIN_MESSAGE_MAP(CProxyLaneDlg, CModernDialog)
 	ON_MESSAGE(WM_SHELLICON_NOTIFY, OnShellIconNotify)
 	ON_REGISTERED_MESSAGE(s_uTaskbarRestart, OnTaskbarRestartNotify)
 	ON_MESSAGE(WM_AUTOMATION_START, OnAutomationStart)
+	ON_MESSAGE(WM_LOGON_START, OnLogonStart)
 	ON_MESSAGE(WM_AUTOMATION_TARGET_EXITED, OnAutomationTargetExited)
 	ON_WM_WINDOWPOSCHANGING()
 	ON_MESSAGE(WM_PRELOAD_APPLICATIONS, OnPreloadApplications)
@@ -599,13 +603,16 @@ LRESULT CProxyLaneDlg::OnPreloadApplications(WPARAM, LPARAM)
 
 BOOL CProxyLaneDlg::OnInitDialog()
 {
-	m_stayInTray = theApp.GetAutomationOptions().enabled;
+	m_firstLogonTrayOpen = theApp.GetAutomationOptions().logonStart != FALSE;
+	m_stayInTray = m_firstLogonTrayOpen || theApp.GetAutomationOptions().enabled;
 	CModernDialog::OnInitDialog();
 	// Do not expose a half-initialized child-dialog tree. On a busy machine
 	// Windows can otherwise compose individual controls before page creation,
 	// localization and profile loading have all completed.
 	ShowWindow(SW_HIDE);
-	SetRedraw(FALSE);
+	// WM_SETREDRAW(TRUE) can set WS_VISIBLE even on an initially hidden dialog.
+	const bool freezeRedraw = !m_stayInTray;
+	if (freezeRedraw) SetRedraw(FALSE);
 
 	SetIcon(m_hIcon, TRUE);			// 设置大图标
 	SetIcon(m_hIcon, FALSE);		// 设置小图标
@@ -637,7 +644,7 @@ BOOL CProxyLaneDlg::OnInitDialog()
 
 	if (!m_MainTab.CreateTabCtrl(this))
 	{
-		SetRedraw(TRUE);
+		if (freezeRedraw) SetRedraw(TRUE);
 		EndDialog(IDCANCEL);
 		return FALSE;
 	}
@@ -704,12 +711,17 @@ BOOL CProxyLaneDlg::OnInitDialog()
 	// The dialog is hidden while its child pages are initialized, so explicitly
 	// apply the normal dialog centering before its first visible frame.
 	CenterWindow();
-	SetRedraw(TRUE);
+	if (freezeRedraw) SetRedraw(TRUE);
 
 	if (theApp.GetAutomationOptions().enabled)
 	{
 		ShowWindow(SW_HIDE);
 		PostMessage(WM_AUTOMATION_START);
+	}
+	else if (theApp.GetAutomationOptions().logonStart)
+	{
+		PostMessage(WM_LOGON_START);
+		PostMessage(WM_PRELOAD_APPLICATIONS);
 	}
 	else
 	{
@@ -722,6 +734,21 @@ BOOL CProxyLaneDlg::OnInitDialog()
 	}
 
 	return TRUE;  // 除非将焦点设置到控件，否则返回 TRUE
+}
+
+LRESULT CProxyLaneDlg::OnLogonStart(WPARAM, LPARAM)
+{
+	const CString& name = theApp.GetAutomationOptions().profileName;
+	CString reason = name.IsEmpty() ? Localization::Get(L"logon.no_name") : LogonStartup::ProfileProblem(ConfigStorage::Path(), name);
+	CPage1* page = m_MainTab.GetPage1();
+	if (reason.IsEmpty() && !page->LoadProfileByName(name))
+		reason = Localization::Get(L"status.invalid_config");
+	if (reason.IsEmpty() && page->StartProxy(FALSE, &reason)) return 0;
+	if (reason.IsEmpty()) reason = Localization::Get(L"proxy.start_failed");
+	m_pendingLogonError = name.IsEmpty() ? reason : Localization::Format(L"logon.failed", (LPCTSTR)name, (LPCTSTR)reason);
+	m_MainTab.AddLogText(0, m_pendingLogonError);
+	ShowNextTrayNotification();
+	return 0;
 }
 
 void CProxyLaneDlg::OnCancel()
@@ -1137,7 +1164,7 @@ CProxyLaneDlg::OnShellIconNotify(
 			}
 			break;
 		case WM_LBUTTONDBLCLK:
-			ShowAndActivate();
+			OpenFromTray();
 			break;
 		case WM_RBUTTONUP:
 			ShowTaskbarMenu();
@@ -1185,7 +1212,12 @@ void CProxyLaneDlg::ShowNextTrayNotification()
 	// so an informational launch click cannot act on a queued browser warning.
 	if (m_trayNoticeKind != TRAY_NOTICE_NONE) return;
 	CString body;
-	if (!m_pendingBrowserNotice.IsEmpty())
+	if (!m_pendingLogonError.IsEmpty())
+	{
+		m_trayNoticeKind = TRAY_NOTICE_LOGON;
+		body = m_pendingLogonError;
+	}
+	else if (!m_pendingBrowserNotice.IsEmpty())
 	{
 		m_trayNoticeKind = TRAY_NOTICE_BROWSER; body = m_pendingBrowserNotice; m_pendingBrowserNotice.Empty();
 	}
@@ -1201,6 +1233,7 @@ void CProxyLaneDlg::ShowNextTrayNotification()
 	// NIIF_RESPECT_QUIET_TIME is Windows 7+, and hidden by the XP SDK headers.
 	const DWORD respectQuietTime = 0x80;
 	data.dwInfoFlags = m_trayNoticeKind == TRAY_NOTICE_BROWSER ? NIIF_WARNING : NIIF_INFO;
+	if (m_trayNoticeKind == TRAY_NOTICE_LOGON) data.dwInfoFlags = NIIF_WARNING;
 	if (SupportsNotificationQuietTime()) data.dwInfoFlags |= respectQuietTime;
 	data.uTimeout = 15000; // XP uses this; Vista+ uses the system accessibility setting.
 	const CString title = m_trayNoticeKind == TRAY_NOTICE_BROWSER ? Localization::Get(_T("browser_reuse.title")) : CString(L"ProxyLane");
@@ -1212,6 +1245,12 @@ void CProxyLaneDlg::ShowNextTrayNotification()
 	// Acceptance is distinct from the later NIN_BALLOONSHOW callback.
 	if (m_trayNoticeKind == TRAY_NOTICE_BROWSER)
 		m_MainTab.AddLogText(0, Localization::Get(sent ? _T("browser_reuse.log_sent") : _T("browser_reuse.log_failed")));
+	if (m_trayNoticeKind == TRAY_NOTICE_LOGON)
+	{
+		if (sent) m_pendingLogonError.Empty();
+		else m_trayNoticeKind = TRAY_NOTICE_NONE; // Retry when Explorer broadcasts TaskbarCreated.
+		return;
+	}
 	if (!sent)
 	{
 		const TrayNoticeKind kind = m_trayNoticeKind; m_trayNoticeKind = TRAY_NOTICE_NONE;
@@ -1295,7 +1334,7 @@ void CProxyLaneDlg::ShowTaskbarMenu()
 
 	if (command == TASKBAR_MENU_OPEN)
 	{
-		ShowAndActivate();
+		OpenFromTray();
 	}
 	else if (command == TASKBAR_MENU_STOP_PROXY)
 	{
@@ -1341,6 +1380,16 @@ void CProxyLaneDlg::StartProxyFromTaskbarProfile(LPCTSTR profileName)
 
 	if (!page1->StartProxyFromUi())
 		ShowAndActivate();
+}
+
+void CProxyLaneDlg::OpenFromTray()
+{
+	if (m_firstLogonTrayOpen)
+	{
+		m_MainTab.SelectPage(CMainTab::PAGE_APPLICATIONS);
+		m_firstLogonTrayOpen = false;
+	}
+	ShowAndActivate();
 }
 
 void CProxyLaneDlg::ShowAndActivate()

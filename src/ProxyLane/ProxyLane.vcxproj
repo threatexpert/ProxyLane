@@ -372,6 +372,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClCompile Include="Base64.cpp" />
     <ClCompile Include="IniFile.cpp" />
     <ClCompile Include="ConfigStorage.cpp" />
+    <ClCompile Include="LogonStartup.cpp" />
     <ClCompile Include="Localization.cpp" />
     <ClCompile Include="ListCtrlEx.cpp" />
     <ClCompile Include="ProcessListAccessibility.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
@@ -424,6 +425,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClInclude Include="BoundedLogQueue.h" />
     <ClInclude Include="IniFile.h" />
     <ClInclude Include="ConfigStorage.h" />
+    <ClInclude Include="LogonStartup.h" />
     <ClInclude Include="Localization.h" />
     <ClInclude Include="ListCtrlEx.h" />
     <ClInclude Include="ProcessListAccessibility.h" />

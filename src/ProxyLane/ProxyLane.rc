@@ -296,6 +296,7 @@ BEGIN
     LTEXT           "",IDC_STATIC_PROJECT_LABEL,18,141,54,12
     CONTROL         "<a href=""https://github.com/threatexpert/ProxyLane"">threatexpert/ProxyLane</a>",IDC_LINK_PROJECT,"SysLink",WS_TABSTOP,76,139,190,16
     LTEXT           "Copyright (C) 2026 ProxyLane contributors",IDC_ABOUT_COPYRIGHT,18,168,244,12
+    CONTROL         "",IDC_LOGON_STARTUP,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,254,182,28,14
     LTEXT           "",IDC_STATIC_LANGUAGE_LABEL,8,202,128,12
     COMBOBOX        IDC_COMBO_LANGUAGE,140,198,142,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END

@@ -172,7 +172,21 @@ BOOL CProxyLaneApp::InitInstance()
 	// The native host initializes storage; a forwarding launcher must not hide
 	// first-run setup by creating the INI before that host starts.
 	const bool forwardsToNative = selfArchitecture.native != ProcessArchitecture::CurrentModule();
-	const bool storageReady = forwardsToNative || ConfigStorage::Initialize();
+	CString parseError;
+	if (!ParseAutomationOptions(
+		GetCommandLineW(),
+		m_automationOptions,
+		parseError))
+	{
+		CString message = _T("ProxyLane automation command line error: ");
+		message += parseError;
+		message += _T("\r\n");
+		OutputDebugString(message);
+		m_automationExitCode = AUTOMATION_EXIT_INVALID_COMMAND_LINE;
+		return FALSE;
+	}
+	// A missing INI at sign-in is an error, even if the registered name matches a factory default.
+	const bool storageReady = forwardsToNative || m_automationOptions.logonStart || ConfigStorage::Initialize();
 	const DWORD storageError = GetLastError();
 	Localization::Initialize();
 	if (!storageReady)
@@ -190,19 +204,6 @@ BOOL CProxyLaneApp::InitInstance()
 	if (!AfxOleInit())
 		return FALSE;
 
-	CString parseError;
-	if (!ParseAutomationOptions(
-		GetCommandLineW(),
-		m_automationOptions,
-		parseError))
-	{
-		CString message = _T("ProxyLane automation command line error: ");
-		message += parseError;
-		message += _T("\r\n");
-		OutputDebugString(message);
-		m_automationExitCode = AUTOMATION_EXIT_INVALID_COMMAND_LINE;
-		return FALSE;
-	}
 	if (m_automationOptions.showHelp)
 	{
 		::MessageBox(
@@ -375,7 +376,7 @@ BOOL CProxyLaneApp::InitInstance()
 		ShExecInfo.lpFile = nativePath;
 		ShExecInfo.lpParameters = forwardedArguments;
 		ShExecInfo.lpDirectory = NULL;
-		ShExecInfo.nShow = m_automationOptions.enabled ? SW_HIDE : SW_SHOW;
+		ShExecInfo.nShow = (m_automationOptions.enabled || m_automationOptions.logonStart) ? SW_HIDE : SW_SHOW;
 		ShExecInfo.hInstApp = NULL;
 		if (ShellExecuteEx(&ShExecInfo))
 		{

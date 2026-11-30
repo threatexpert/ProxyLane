@@ -378,6 +378,7 @@ void CMainTab::SelectPage(int pageIndex)
 	if (m_pages[m_currentPage])
 	{
 		m_pages[m_currentPage]->ShowWindow(SW_SHOW);
+		if (m_currentPage == PAGE_ABOUT) m_page5.RefreshLogonStartup();
 		if (m_currentPage == PAGE_APPLICATIONS)
 			m_page3.OnPageActivated();
 		CRect pageClient;
@@ -454,6 +455,7 @@ void CMainTab::SetRunningProfile(LPCTSTR profileName, BOOL running)
 	m_proxyRunning = running;
 	m_runningProfileName = running ? name : _T("");
 	m_runningRecentProfileId = recentId;
+	if (m_currentPage == PAGE_ABOUT) m_page5.RefreshLogonStartup();
 	if (m_page1.GetSafeHwnd()) m_page1.SendMessage(WM_RECENT_APPLICATIONS_CHANGED);
 	if (m_sidebarStatus.GetSafeHwnd())
 	{

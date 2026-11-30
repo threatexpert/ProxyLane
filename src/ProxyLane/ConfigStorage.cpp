@@ -63,12 +63,15 @@ ConfigStorage::Lock::~Lock()
     SetLastError(error);
 }
 CString ConfigStorage::Directory(const CString& path) { return path.Left(path.ReverseFind(L'\\')); }
-CString ConfigStorage::PortablePath()
+static CString PortablePathFor(const CString& path)
 {
-    CString path = Executable();
     if (path.Right(9).CompareNoCase(L"ARM64.exe") == 0) return path.Left(path.GetLength() - 9) + L".ini";
     if (path.Right(6).CompareNoCase(L"64.exe") == 0) return path.Left(path.GetLength() - 6) + L".ini";
     return path.Left(path.ReverseFind(L'.')) + L".ini";
+}
+CString ConfigStorage::PortablePath()
+{
+    return PortablePathFor(Executable());
 }
 CString ConfigStorage::UserPath()
 {
@@ -76,15 +79,19 @@ CString ConfigStorage::UserPath()
     if (FAILED(SHGetFolderPath(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, path))) return CString();
     return CString(path) + L"\\ProxyLane\\ProxyLane.ini";
 }
+CString ConfigStorage::PathForExecutable(const CString& executable)
+{
+    const CString portable = PortablePathFor(executable);
+    const DWORD attributes = GetFileAttributes(Directory(portable) + L"\\portable.flag");
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return CString();
+    }
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY) ? portable : UserPath();
+}
 CString ConfigStorage::Path()
 {
-    if (settingsPath.IsEmpty())
-    {
-        const CString portable = PortablePath();
-        const DWORD attributes = GetFileAttributes(Directory(portable) + L"\\portable.flag");
-        const bool portableMode = attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
-        settingsPath = portableMode ? portable : UserPath();
-    }
+    if (settingsPath.IsEmpty()) settingsPath = PathForExecutable(Executable());
     return settingsPath;
 }
 bool ConfigStorage::SetPortable(bool enabled)
