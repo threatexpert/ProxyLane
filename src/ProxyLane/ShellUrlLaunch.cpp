@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "ShellUrlLaunch.h"
 #include "AutomationOptions.h"
+#include "../ProxyLaneHook/AppPaths.h"
 #include <shlwapi.h>
 #include <shellapi.h>
 
@@ -8,6 +9,13 @@
 
 namespace ShellUrlLaunch
 {
+	static CString StripMatchingQuotes(const CString& value)
+	{
+		if (value.GetLength() >= 2 && value[0] == L'"' && value[value.GetLength() - 1] == L'"')
+			return value.Mid(1, value.GetLength() - 2);
+		return value;
+	}
+
 	bool IsWebUrl(const CString& target)
 	{
 		return target.Left(7).CompareNoCase(L"http://") == 0 ||
@@ -36,7 +44,7 @@ namespace ShellUrlLaunch
 	bool IsUriTarget(const CString& target)
 	{
 		CString scheme;
-		return ExtractUriScheme(target, scheme);
+		return ExtractUriScheme(StripMatchingQuotes(target), scheme);
 	}
 
 	bool IsNonFallbackExtension(LPCWSTR extension)
@@ -80,6 +88,151 @@ namespace ShellUrlLaunch
 		return value == L"%1" || value == L"%l" || value == L"%L";
 	}
 
+	static bool SplitAttachedPlaceholder(const CString& token, CString& prefix, CString& suffix)
+	{
+		prefix.Empty();
+		suffix.Empty();
+		int pos = -1;
+		for (const LPCWSTR marker : { L"%1", L"%l", L"%L" })
+		{
+			const int found = token.Find(marker);
+			if (found >= 0 && (pos < 0 || found < pos))
+				pos = found;
+		}
+		if (pos < 0) return false;
+		if (pos + 2 < token.GetLength() && token[pos + 2] >= L'0' && token[pos + 2] <= L'9')
+			return false;
+		prefix = token.Left(pos);
+		suffix = token.Mid(pos + 2);
+		return true;
+	}
+
+	static bool MatchUnquotedCandidate(const CString& rawCandidate, const CString& expectedExecutable,
+		bool verifyBinaryExists, CString& resolvedImage)
+	{
+		resolvedImage.Empty();
+		CString expanded;
+		if (!ExpandLaunchEnvironment(rawCandidate, expanded) || expanded.IsEmpty())
+			return false;
+		if (expanded.Find(L'%') >= 0)
+			return false;
+
+		if (verifyBinaryExists)
+		{
+			CString probe = expanded;
+			if (PathIsRelativeW(probe))
+			{
+				WCHAR resolved[MAX_PATH] = {};
+				if (!SearchPathW(NULL, probe, L".exe", _countof(resolved), resolved, NULL))
+					return false;
+				probe = resolved;
+			}
+			else
+			{
+				DWORD attrs = GetFileAttributesW(probe);
+				if ((attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) &&
+					!*PathFindExtensionW(probe))
+				{
+					probe += L".exe";
+					attrs = GetFileAttributesW(probe);
+				}
+				if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+					return false;
+			}
+			if (!expectedExecutable.IsEmpty() && probe.CompareNoCase(expectedExecutable) != 0)
+				return false;
+			DWORD binary = 0;
+			if (!GetBinaryTypeW(probe, &binary))
+				return false;
+			resolvedImage = probe;
+			return true;
+		}
+
+		if (expectedExecutable.IsEmpty())
+			return false;
+		if (expanded.CompareNoCase(expectedExecutable) == 0)
+		{
+			resolvedImage = expanded;
+			return true;
+		}
+		if (!*PathFindExtensionW(expanded) && (expanded + L".exe").CompareNoCase(expectedExecutable) == 0)
+		{
+			resolvedImage = expanded + L".exe";
+			return true;
+		}
+		return false;
+	}
+
+	static HRESULT ResolveTemplateExecutableAndTokens(const CString& commandTemplate,
+		const CString& expectedExecutable, bool verifyBinaryExists,
+		CString& image, std::vector<CString>& argTokens)
+	{
+		image.Empty();
+		argTokens.clear();
+
+		int start = 0;
+		const int len = commandTemplate.GetLength();
+		while (start < len && (commandTemplate[start] == L' ' || commandTemplate[start] == L'\t'))
+			++start;
+		if (start >= len) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+		if (commandTemplate[start] != L'"' && (verifyBinaryExists || !expectedExecutable.IsEmpty()))
+		{
+			// Simulate CreateProcess space-probing for unquoted paths containing spaces.
+			for (int pos = start + 1; pos <= len; ++pos)
+			{
+				if (pos < len && commandTemplate[pos] != L' ' && commandTemplate[pos] != L'\t')
+					continue;
+				CString candidate = commandTemplate.Mid(start, pos - start);
+				CString matchedImage;
+				if (!MatchUnquotedCandidate(candidate, expectedExecutable, verifyBinaryExists, matchedImage))
+					continue;
+
+				CString tail = commandTemplate.Mid(pos);
+				tail.TrimLeft(L" \t");
+				if (tail.IsEmpty()) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+				int tailCount = 0;
+				LPWSTR* tailArgv = CommandLineToArgvW(L"exe " + tail, &tailCount);
+				if (!tailArgv) return HRESULT_FROM_WIN32(GetLastError());
+				for (int i = 1; i < tailCount; ++i) argTokens.push_back(tailArgv[i]);
+				LocalFree(tailArgv);
+				if (argTokens.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+				image = matchedImage;
+				return S_OK;
+			}
+			return verifyBinaryExists ? HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT) : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+		}
+
+		int count = 0;
+		LPWSTR* argv = CommandLineToArgvW(commandTemplate, &count);
+		if (!argv) return HRESULT_FROM_WIN32(GetLastError());
+		std::vector<CString> tokens;
+		for (int i = 0; i < count; ++i) tokens.push_back(argv[i]);
+		LocalFree(argv);
+		if (tokens.size() < 2) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+		if (!ExpandLaunchEnvironment(tokens[0], image)) return HRESULT_FROM_WIN32(GetLastError());
+		if (verifyBinaryExists && PathIsRelativeW(image))
+		{
+			WCHAR resolved[MAX_PATH] = {};
+			if (!SearchPathW(NULL, image, L".exe", _countof(resolved), resolved, NULL))
+				return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
+			image = resolved;
+		}
+		if (!expectedExecutable.IsEmpty() && image.CompareNoCase(expectedExecutable))
+			return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+		if (verifyBinaryExists)
+		{
+			DWORD binary = 0;
+			if (!GetBinaryTypeW(image, &binary))
+				return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
+		}
+		for (size_t i = 1; i < tokens.size(); ++i)
+			argTokens.push_back(tokens[i]);
+		return S_OK;
+	}
+
 	static HRESULT BuildCommandFromTemplate(const CString& item, const CString& callerArgs,
 		const CString& expectedExecutable, const CString& commandTemplate,
 		bool isUrl, bool verifyBinaryExists, CString& resolvedExe, CString& arguments)
@@ -111,31 +264,11 @@ namespace ShellUrlLaunch
 				if (callerArgs[i] == L'\r' || callerArgs[i] == L'\n') return E_INVALIDARG;
 		}
 
-		int count = 0;
-		LPWSTR* argv = CommandLineToArgvW(commandTemplate, &count);
-		if (!argv) return HRESULT_FROM_WIN32(GetLastError());
-		std::vector<CString> tokens;
-		for (int i = 0; i < count; ++i) tokens.push_back(argv[i]);
-		LocalFree(argv);
-		if (tokens.size() < 2) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-
 		CString image;
-		if (!ExpandLaunchEnvironment(tokens[0], image)) return HRESULT_FROM_WIN32(GetLastError());
-		if (verifyBinaryExists && PathIsRelativeW(image))
-		{
-			WCHAR resolved[MAX_PATH] = {};
-			if (!SearchPathW(NULL, image, L".exe", _countof(resolved), resolved, NULL))
-				return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
-			image = resolved;
-		}
-		if (!expectedExecutable.IsEmpty() && image.CompareNoCase(expectedExecutable))
-			return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-		if (verifyBinaryExists)
-		{
-			DWORD binary = 0;
-			if (!GetBinaryTypeW(image, &binary))
-				return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
-		}
+		std::vector<CString> argTokens;
+		const HRESULT resolveHr = ResolveTemplateExecutableAndTokens(
+			commandTemplate, expectedExecutable, verifyBinaryExists, image, argTokens);
+		if (FAILED(resolveHr)) return resolveHr;
 
 		const CString name(PathFindFileNameW(image));
 		if (!name.CompareNoCase(L"explorer.exe") || !name.CompareNoCase(L"rundll32.exe"))
@@ -147,17 +280,18 @@ namespace ShellUrlLaunch
 		CString result;
 		unsigned substitutions = 0;
 		bool consumedWildcard = false;
-		for (size_t i = 1; i < tokens.size(); ++i)
+		for (size_t i = 0; i < argTokens.size(); ++i)
 		{
 			if (!result.IsEmpty()) result += L" ";
-			const CString& token = tokens[i];
+			const CString& token = argTokens[i];
+			CString attachedPrefix, attachedSuffix;
 			if (token == L"--single-argument" || token == L"--single-argument=%1")
 			{
 				// Chromium consumes the raw remainder, not Windows argv quoting.
 				// Do not put quotes around the item or append arguments after it.
 				const bool separate = token == L"--single-argument";
 				if (substitutions || !callerArgs.IsEmpty() ||
-					(separate ? i + 2 != tokens.size() || !Placeholder(tokens[i + 1]) : i + 1 != tokens.size()))
+					(separate ? i + 2 != argTokens.size() || !Placeholder(argTokens[i + 1]) : i + 1 != argTokens.size()))
 					return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 				result += separate ? L"--single-argument " : L"--single-argument=";
 				result += item;
@@ -171,7 +305,7 @@ namespace ShellUrlLaunch
 			}
 			else if (token == L"%1,%*" && !isUrl)
 			{
-				if (i + 1 != tokens.size() || consumedWildcard) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+				if (i + 1 != argTokens.size() || consumedWildcard) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 				result += QuoteCommandLineArgument(item);
 				if (!callerArgs.IsEmpty()) { result += L","; result += callerArgs; }
 				++substitutions;
@@ -179,10 +313,21 @@ namespace ShellUrlLaunch
 			}
 			else if (token == L"%*" && !isUrl)
 			{
-				if (i + 1 != tokens.size() || consumedWildcard) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+				if (i + 1 != argTokens.size() || consumedWildcard) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 				if (!callerArgs.IsEmpty()) result += callerArgs;
 				else if (!result.IsEmpty() && result[result.GetLength() - 1] == L' ') result.Delete(result.GetLength() - 1);
 				consumedWildcard = true;
+			}
+			else if (SplitAttachedPlaceholder(token, attachedPrefix, attachedSuffix))
+			{
+				CString expandedPrefix, expandedSuffix;
+				if (!ExpandLaunchEnvironment(attachedPrefix, expandedPrefix) ||
+					!ExpandLaunchEnvironment(attachedSuffix, expandedSuffix))
+					return HRESULT_FROM_WIN32(GetLastError());
+				if (expandedPrefix.Find(L'%') >= 0 || expandedSuffix.Find(L'%') >= 0)
+					return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+				result += QuoteCommandLineArgument(expandedPrefix + item + expandedSuffix);
+				++substitutions;
 			}
 			else
 			{
@@ -270,11 +415,12 @@ namespace ShellUrlLaunch
 					if (!GetBinaryTypeW(cmdPath, &binary)) return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
 					for (int i = 0; i < item.GetLength(); ++i)
 						if (item[i] < L' ' || item[i] == L'"') return E_INVALIDARG;
-					executable = cmdPath;
-					CString inner = QuoteCommandLineArgument(item);
-					if (!callerArgs.IsEmpty()) inner += L" " + callerArgs;
-					arguments = L"/s /c \"" + inner + L"\"";
-					return executable.GetLength() + arguments.GetLength() + 4 < 32767 ? S_OK : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+	executable = cmdPath;
+	// Always quote the batch path even without spaces so cmd metacharacters (&|^) stay literal.
+	CString inner = L"\"" + item + L"\"";
+	if (!callerArgs.IsEmpty()) inner += L" " + callerArgs;
+	arguments = L"/d /s /c \"" + inner + L"\"";
+	return executable.GetLength() + arguments.GetLength() + 4 < 32767 ? S_OK : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
 				}
 				return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 			}
@@ -347,9 +493,11 @@ namespace ShellUrlLaunch
 		return inner;
 	}
 
-	TargetResolution ResolveShellTarget(const CString& target, LPCWSTR verb, const CString& callerArgs)
+	TargetResolution ResolveShellTarget(const CString& rawTarget, LPCWSTR verb, const CString& callerArgs)
 	{
-		if (target.IsEmpty()) return MakeBlock(E_INVALIDARG, L"empty target");
+		CString target = StripMatchingQuotes(rawTarget);
+		if (target.IsEmpty() || target.Find(L'"') >= 0)
+			return MakeBlock(E_INVALIDARG, L"empty or malformed quotes in target");
 
 		if (target.Left(7).CompareNoCase(L"file://") == 0)
 		{
@@ -405,9 +553,28 @@ namespace ShellUrlLaunch
 		if (IsBenignShellVerb(verb))
 			return MakePassthrough(L"shell UI verb");
 
-		const DWORD attrs = GetFileAttributesW(target);
+		DWORD attrs = GetFileAttributesW(target);
+		const DWORD attrError = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+		if (attrs == INVALID_FILE_ATTRIBUTES && AppPaths::IsSafeBareExecutableName(target))
+		{
+			WCHAR searched[MAX_PATH] = {};
+			if (SearchPathW(NULL, target, L".exe", _countof(searched), searched, NULL) > 0)
+			{
+				target = searched;
+				attrs = GetFileAttributesW(target);
+			}
+			else
+			{
+				std::wstring resolvedApp;
+				if (AppPaths::Resolve(target, resolvedApp))
+				{
+					target = resolvedApp.c_str();
+					attrs = GetFileAttributesW(target);
+				}
+			}
+		}
 		if (attrs == INVALID_FILE_ATTRIBUTES)
-			return MakeBlock(HRESULT_FROM_WIN32(GetLastError()), L"target not found");
+			return MakeBlock(HRESULT_FROM_WIN32(attrError ? attrError : ERROR_FILE_NOT_FOUND), L"target not found");
 		if (attrs & FILE_ATTRIBUTE_DIRECTORY)
 		{
 			if (callerArgs.IsEmpty() && (!verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"explore")))

@@ -32,7 +32,19 @@ int wmain()
 		LocalFree(argv);
 		Check(ShellUrlLaunch::BuildCommand(L"HTTP://example.invalid/a b", exe, L"\"" + exe + L"\" %L", arguments) == S_OK &&
 			arguments == L"\"HTTP://example.invalid/a b\"", "case insensitive scheme and quoted URL argument");
-		const LPCWSTR invalid[] = {L" --single-argument %1 --other", L" %1 %1", L" --url=%1", L" %2", L" --new-window", L" %1 %UNKNOWN_VARIABLE%"};
+		Check(ShellUrlLaunch::BuildCommand(url, exe, L"\"" + exe + L"\" --url=%1", arguments) == S_OK &&
+			arguments == L"--url=" + url, "attached URL placeholder keeps literal URL");
+		Check(ShellUrlLaunch::BuildCommand(L"HTTP://example.invalid/a b", exe, L"\"" + exe + L"\" /open=\"%1\"", arguments) == S_OK,
+			"attached placeholder with spaces");
+		argv = CommandLineToArgvW(L"browser.exe " + arguments, &count);
+		Check(argv && count == 2 && !wcscmp(argv[1], L"/open=HTTP://example.invalid/a b"),
+			"attached placeholder preserves one literal argument");
+		LocalFree(argv);
+		Check(ShellUrlLaunch::BuildCommand(url, exe, exe + L" --single-argument %1", arguments) == S_OK &&
+			arguments == L"--single-argument " + url, "unquoted template executable path with spaces");
+		Check(ShellUrlLaunch::BuildCommand(L"HTTP://example.invalid/a b", exe, exe + L" --url=%1", arguments) == S_OK &&
+			arguments == L"\"--url=HTTP://example.invalid/a b\"", "unquoted template path combined with attached placeholder");
+		const LPCWSTR invalid[] = {L" --single-argument %1 --other", L" %1 %1", L" --url=%1:%2", L" --url=%1,%1", L" --url=%UNKNOWN_VARIABLE%/%1", L" %10", L" %2", L" --new-window", L" %1 %UNKNOWN_VARIABLE%"};
 		for (const auto pattern : invalid)
 			Check(FAILED(ShellUrlLaunch::BuildCommand(url, exe, L"\"" + exe + L"\"" + pattern, arguments)) && arguments.IsEmpty(), "unsupported template rejected atomically");
 		Check(FAILED(ShellUrlLaunch::BuildCommand(L"https://example.invalid/\" --evil", exe, L"\"" + exe + L"\" %1", arguments)), "raw quote rejected");
@@ -101,7 +113,12 @@ int wmain()
 		const auto batRes = ShellUrlLaunch::ResolveShellTarget(batFile, L"open", L"\"arg 1\"");
 		Check(batRes.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE &&
 			!_wcsicmp(PathFindFileNameW(batRes.executable), L"cmd.exe") &&
-			batRes.arguments == L"/s /c \"" + QuoteCommandLineArgument(batFile) + L" \"arg 1\"\"", "bat resolves via cmd.exe");
+			batRes.arguments == L"/d /s /c \"\"" + batFile + L"\" \"arg 1\"\"", "bat resolves via cmd.exe");
+		const CString metaBatFile = dir + L"\\a&b.bat";
+		writeUtf8(metaBatFile, "@echo off\r\n");
+		const auto metaBatRes = ShellUrlLaunch::ResolveShellTarget(metaBatFile, L"open", L"");
+		Check(metaBatRes.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE &&
+			metaBatRes.arguments == L"/d /s /c \"\"" + metaBatFile + L"\"\"", "bat with & metacharacter stays quoted");
 		const auto fileBatRes = ShellUrlLaunch::ResolveShellTarget(batUrl, L"open", L"");
 		Check(fileBatRes.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE &&
 			!_wcsicmp(PathFindFileNameW(fileBatRes.executable), L"cmd.exe"), "file:/// URI to bat resolves via cmd.exe");
@@ -116,7 +133,57 @@ int wmain()
 		const auto txtRes = ShellUrlLaunch::ResolveShellTarget(txtFile, L"", L"");
 		Check(txtRes.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE || txtRes.disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "existing .txt is never hard-blocked");
 
-		for (const auto& f : {batFile, unknownFile, txtFile, appInstallerFile, badUrlFile, jsUrlFile, fileUrlFile}) DeleteFileW(f);
+		// Callers (e.g. Electron shell.openExternal) can pass outer double quotes around URLs/paths.
+		const auto quotedBatRes = ShellUrlLaunch::ResolveShellTarget(L"\"" + batFile + L"\"", L"open", L"");
+		Check(quotedBatRes.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE &&
+			!_wcsicmp(PathFindFileNameW(quotedBatRes.executable), L"cmd.exe"), "quoted local bat resolves");
+		Check(ShellUrlLaunch::ResolveShellTarget(L"\"shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App\"", L"open", L"").disposition == ShellUrlLaunch::TARGET_DIRECT, "quoted AppsFolder direct");
+		Check(ShellUrlLaunch::ResolveShellTarget(L"\"https://example.invalid/\" --evil\"", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "unmatched inner quote still blocked");
+		Check(ShellUrlLaunch::ResolveShellTarget(L"\"\"https://example.invalid/\"\"", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "double-wrapped quotes blocked");
+		Check(ShellUrlLaunch::ResolveShellTarget(L"\"\"\"", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "malformed triple quote blocked");
+		Check(ShellUrlLaunch::ResolveShellTarget(L"\"https://example.invalid/", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "unclosed leading quote blocked");
+		const auto unquotedHttps = ShellUrlLaunch::ResolveShellTarget(L"https://example.invalid/", L"open", L"");
+		const auto quotedHttps = ShellUrlLaunch::ResolveShellTarget(L"\"https://example.invalid/\"", L"open", L"");
+		Check(quotedHttps.disposition == unquotedHttps.disposition && quotedHttps.error == unquotedHttps.error &&
+			quotedHttps.executable == unquotedHttps.executable && quotedHttps.arguments == unquotedHttps.arguments,
+			"quoted HTTPS URL resolves identically to unquoted HTTPS URL");
+
+		// Bare executable names registered in HKCU/HKLM App Paths resolve even when not in PATH.
+		const CString spaceDir = dir + L"\\space dir";
+		CreateDirectoryW(spaceDir, NULL);
+		const CString appPathTarget = spaceDir + L"\\pl app target.exe";
+		Check(CopyFileW(selfPath, appPathTarget, FALSE) != FALSE, "copy self for App Paths test");
+		const CString appPathSubkey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pl-test-app-path.exe";
+		struct AppPathCleanup {
+			CString subkey, file, subdir;
+			~AppPathCleanup() {
+				RegDeleteKeyW(HKEY_CURRENT_USER, subkey);
+				DeleteFileW(file);
+				RemoveDirectoryW(subdir);
+			}
+		} appPathCleanup{ appPathSubkey, appPathTarget, spaceDir };
+		HKEY appKey = NULL;
+		Check(RegCreateKeyExW(HKEY_CURRENT_USER, appPathSubkey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &appKey, NULL) == ERROR_SUCCESS,
+			"create HKCU App Paths key");
+		Check(RegSetValueExW(appKey, NULL, 0, REG_SZ, reinterpret_cast<const BYTE*>(static_cast<LPCWSTR>(appPathTarget)),
+			(appPathTarget.GetLength() + 1) * sizeof(WCHAR)) == ERROR_SUCCESS, "set unquoted App Paths value");
+		RegCloseKey(appKey);
+		const auto bareAppRes = ShellUrlLaunch::ResolveShellTarget(L"pl-test-app-path.exe", L"open", L"--flag");
+		Check(bareAppRes.disposition == ShellUrlLaunch::TARGET_DIRECT &&
+			bareAppRes.resolvedTarget.CompareNoCase(appPathTarget) == 0, "bare exe resolves via App Paths");
+		const auto bareNoExtRes = ShellUrlLaunch::ResolveShellTarget(L"pl-test-app-path", L"open", L"");
+		Check(bareNoExtRes.disposition == ShellUrlLaunch::TARGET_DIRECT &&
+			bareNoExtRes.resolvedTarget.CompareNoCase(appPathTarget) == 0, "extensionless bare exe resolves via App Paths");
+		const CString quotedAppPathTarget = L"\"" + appPathTarget + L"\"";
+		Check(RegOpenKeyExW(HKEY_CURRENT_USER, appPathSubkey, 0, KEY_SET_VALUE, &appKey) == ERROR_SUCCESS, "reopen HKCU App Paths key");
+		Check(RegSetValueExW(appKey, NULL, 0, REG_SZ, reinterpret_cast<const BYTE*>(static_cast<LPCWSTR>(quotedAppPathTarget)),
+			(quotedAppPathTarget.GetLength() + 1) * sizeof(WCHAR)) == ERROR_SUCCESS, "set quoted App Paths value");
+		RegCloseKey(appKey);
+		const auto quotedRegAppRes = ShellUrlLaunch::ResolveShellTarget(L"pl-test-app-path.exe", L"open", L"");
+		Check(quotedRegAppRes.disposition == ShellUrlLaunch::TARGET_DIRECT &&
+			quotedRegAppRes.resolvedTarget.CompareNoCase(appPathTarget) == 0, "quoted App Paths registry value resolves");
+
+		for (const auto& f : {batFile, metaBatFile, unknownFile, txtFile, appInstallerFile, badUrlFile, jsUrlFile, fileUrlFile}) DeleteFileW(f);
 		RemoveDirectoryW(dir);
 		std::cout << "PASS: URL templates, quoting, file/URI/script resolution, non-fallback guards and literal URL data\n";
 	}

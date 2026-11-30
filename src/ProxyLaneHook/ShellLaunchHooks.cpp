@@ -4,6 +4,7 @@
 #define _WIN32_IE 0x0600 // The XP SDK's Win7 library helpers assume C++ COM interfaces.
 #endif
 #include "ShellLaunchHooks.h"
+#include "AppPaths.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shldisp.h>
@@ -553,8 +554,11 @@ bool ResolveFile(LPCWSTR file, LPCWSTR directory, std::wstring& path) {
         std::wstring relative = std::wstring(directory) + L"\\" + candidate;
         if (GetFileAttributesW(relative.c_str()) != INVALID_FILE_ATTRIBUTES) candidate = relative;
     }
-    if (candidate.find_first_of(L"\\/") == std::wstring::npos)
+    if (candidate.find_first_of(L"\\/") == std::wstring::npos) {
         length = SearchPathW(NULL, candidate.c_str(), L".exe", _countof(full), full, NULL);
+        if (!length && AppPaths::Resolve(candidate.c_str(), path))
+            return true;
+    }
     else length = GetFullPathNameW(candidate.c_str(), _countof(full), full, NULL);
     if (!length || length>=_countof(full)) return false;
     DWORD attrs = GetFileAttributesW(full);

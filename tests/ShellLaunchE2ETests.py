@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 import uuid
+import winreg
 
 import psutil
 
@@ -233,6 +234,29 @@ Transport=PLAIN
                 assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
                 bat_recorded = wait_file(batch_report)
                 assert 'hook=1' in bat_recorded and '"batch arg"' in bat_recorded, bat_recorded
+
+                quoted_batch_report = root / 'shell-quoted-bat.txt'
+                quoted_batch_target = root / 'run_quoted_probe.bat'
+                quoted_batch_target.write_text(f'@"{probes[64]}" --record "{quoted_batch_report}"\r\n', encoding='utf-8')
+                output = run_probe([str(probes[64]), '--api', 'shell', '--wait-exit', '--target', f'"{quoted_batch_target}"'],
+                    'shell-quoted-bat', True)
+                assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
+                assert 'hook=1' in wait_file(quoted_batch_report)
+                output = run_probe([str(probes[64]), '--api', 'shell', '--wait-exit', '--target', f'""{quoted_batch_target}""'],
+                    'shell-double-quoted-bat', True)
+                assert output.returncode == 1 and 'Shell result=0 error=87' in output.stdout, (output.returncode, output.stdout, output.stderr)
+
+                apppath_report = root / 'shell-apppath.txt'
+                apppath_subkey = r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pl-e2e-apppath.exe'
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, apppath_subkey) as key:
+                    winreg.SetValueEx(key, '', 0, winreg.REG_SZ, str(probes[64]))
+                try:
+                    output = run_probe([str(probes[64]), '--api', 'shell', '--wait-exit', '--target', 'pl-e2e-apppath.exe',
+                        '--args', '--record ' + subprocess.list2cmdline([str(apppath_report)])], 'shell-apppath', True)
+                    assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
+                    assert 'hook=1' in wait_file(apppath_report)
+                finally:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, apppath_subkey)
 
                 file_url_report = root / 'shell-file-url.txt'
                 file_url_bat = root / 'run_probe_url.bat'

@@ -2325,7 +2325,11 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	{ CScopedCriticalSection lock(&m_PRCPipeNameLock); host = m_appLauncherHost; pipe = m_szPRCPipeName; }
 	if (host.version != 2 || !host.profile[0] || !host.executable[0]) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
 	std::wstring target(file), resolved;
-	if (ShellLaunchHooks::ResolveFile(file, directory, resolved)) target.swap(resolved);
+	if (ShellLaunchHooks::ResolveFile(file, directory, resolved))
+		target.swap(resolved);
+	else if (target.size() >= 2 && target.front() == L'"' && target.back() == L'"')
+		target = target.substr(1, target.size() - 2);
+	if (target.empty() || target.find(L'"') != std::wstring::npos) return E_INVALIDARG;
 	if (ShellLaunchHooks::IsHelper(target.c_str(), host.executable)) return S_FALSE;
 	const bool standardVerb = !verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"runas");
 	const WCHAR appsFolder[] = L"shell:AppsFolder\\";
