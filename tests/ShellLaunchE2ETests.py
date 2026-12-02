@@ -64,6 +64,8 @@ def main():
     for bits, platform in ((32, "Win32"), (64, "x64")):
         probes[bits] = root / ("shell probe %d.exe" % bits)
         shutil.copy2(Path("build/tools/shell-launch-probe") / platform / "ShellLaunchProbe.exe", probes[bits])
+        if bits == 64:
+            os.environ['PL_SHELL_ENV_TARGET'] = str(probes[64])
         compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
         subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:" + ("x86" if bits == 32 else "x64"),
                         "/out:" + str(root / ("managed%d.exe" % bits)),
@@ -305,6 +307,21 @@ Transport=PLAIN
                             *close_args], f'{bits}-{api}-file-folder', True)
                         assert output.returncode == 0 and 'Shell result=1 error=0' in output.stdout, (output.returncode, output.stdout, output.stderr)
                         if is_default_desktop: assert 'ExplorerClosed=1' in output.stdout, output.stdout
+                        # Chromium/Electron OpenFolderViaShell sets SEE_MASK_CLASSNAME ("folder") + SEE_MASK_IDLIST with lpFile=NULL.
+                        for folder_args, tag in (
+                            (['--idlist', '--class', 'folder', '--verb', 'explore', '--target', str(select_dir)], 'idlist-folder-class'),
+                            (['--idlist', '--class', 'folder', '--verb', 'opennewwindow', '--target', str(select_dir)], 'idlist-folder-opennewwindow'),
+                            (['--class', 'folder', '--verb', 'open', '--target', str(select_dir) + '\\'], 'path-folder-class'),
+                        ):
+                            output = run_probe([str(probes[bits]), '--api', api, *folder_args, *close_args], f'{bits}-{api}-{tag}', True)
+                            assert output.returncode == 0 and 'Shell result=1 error=0' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                            if is_default_desktop: assert 'ExplorerClosed=1' in output.stdout, output.stdout
+                        output = run_probe([str(probes[bits]), '--api', api, '--idlist', '--class', 'exefile', '--verb', 'open',
+                            '--target', str(select_dir)], f'{bits}-{api}-idlist-exefile-class', True)
+                        assert output.returncode == 1 and 'Shell result=0 error=87' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                        output = run_probe([str(probes[bits]), '--api', api, '--class', 'folder', '--verb', 'open',
+                            '--target', str(probes[bits])], f'{bits}-{api}-exe-as-folder-class', True)
+                        assert output.returncode == 1 and 'Shell result=0 error=50' in output.stdout, (output.returncode, output.stdout, output.stderr)
                         idlist_bat_report = select_dir / f'{bits}-{api}-idlist-bat.txt'
                         idlist_bat = select_dir / f'{bits}-{api}-idlist.bat'
                         idlist_bat.write_text(f'@"{probes[64]}" --record "{idlist_bat_report}"\r\n', encoding='utf-8')
@@ -323,6 +340,11 @@ Transport=PLAIN
                 assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
                 recorded = wait_file(idlist_exe_log)
                 assert 'hook=1' in recorded, recorded
+                envsubst_log = root / 'envsubst-exe.log'
+                output = run_probe([str(probes[64]), '--api', 'shell', '--doenvsubst', '--wait-exit',
+                    '--target', '%PL_SHELL_ENV_TARGET%', '--args', f'--record "{envsubst_log}"'], 'shell-doenvsubst-exe', True)
+                assert output.returncode == 0, (output.returncode, output.stdout, output.stderr)
+                assert 'hook=1' in wait_file(envsubst_log)
                 print('PASS: 32/64-bit SEE_MASK_IDLIST folders pass through, executables/scripts route via PL, and NULL/INVOKEIDLIST fail closed', flush=True)
                 if args.shortcuts_only: return
             for bits in (32, 64):

@@ -1,11 +1,8 @@
 #pragma once
-#include <windows.h>
-#include <shlwapi.h>
-#include <string>
+#include "ShellTarget.h"
 #include <vector>
 
 #pragma comment(lib, "advapi32.lib")
-#pragma comment(lib, "shlwapi.lib")
 
 namespace AppPaths
 {
@@ -56,21 +53,13 @@ namespace AppPaths
 		std::wstring value = rawValue;
 		if (valueType == REG_EXPAND_SZ || value.find(L'%') != std::wstring::npos)
 		{
-			DWORD required = ExpandEnvironmentStringsW(value.c_str(), NULL, 0);
-			if (!required || required > 32767) return false;
-			std::vector<WCHAR> expanded(required, L'\0');
-			const DWORD written = ExpandEnvironmentStringsW(value.c_str(), expanded.data(), required);
-			if (!written || written > required) return false;
-			value.assign(expanded.data());
+			std::wstring expanded;
+			if (!ShellTarget::ExpandEnvironment(value.c_str(), expanded)) return false;
+			value.swap(expanded);
 		}
 
-		if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"')
-			value = value.substr(1, value.size() - 2);
-		if (value.empty()) return false;
-		for (wchar_t ch : value)
-		{
-			if (ch < L' ' || ch == L'"') return false;
-		}
+		value = ShellTarget::StripOneMatchingQuotePair(value);
+		if (value.empty() || ShellTarget::HasControlOrQuote(value)) return false;
 
 		WCHAR full[32768] = {};
 		const DWORD length = GetFullPathNameW(value.c_str(), _countof(full), full, NULL);

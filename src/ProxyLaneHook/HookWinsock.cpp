@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "ShellLaunchHooks.h"
+#include "ShellTarget.h"
 #include "BrowserQuicPolicy.h"
 #include "HookWinsock.h"
 #include "LibraryLoaderHook.h"
@@ -2327,9 +2328,9 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	std::wstring target(file), resolved;
 	if (ShellLaunchHooks::ResolveFile(file, directory, resolved))
 		target.swap(resolved);
-	else if (target.size() >= 2 && target.front() == L'"' && target.back() == L'"')
-		target = target.substr(1, target.size() - 2);
-	if (target.empty() || target.find(L'"') != std::wstring::npos) return E_INVALIDARG;
+	else
+		target = ShellTarget::StripOneMatchingQuotePair(target);
+	if (target.empty() || ShellTarget::HasControlOrQuote(target)) return E_INVALIDARG;
 	if (ShellLaunchHooks::IsHelper(target.c_str(), host.executable)) return S_FALSE;
 	const bool standardVerb = !verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"runas");
 	const WCHAR appsFolder[] = L"shell:AppsFolder\\";

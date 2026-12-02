@@ -100,7 +100,10 @@ int wmain()
 		Check(GetModuleFileNameW(NULL, selfPath, _countof(selfPath)) > 0, "self exe");
 		Check(ShellUrlLaunch::ResolveShellTarget(selfPath, L"open", L"").disposition == ShellUrlLaunch::TARGET_DIRECT, "PE binary direct");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir, L"open", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "directory passthrough");
+		Check(ShellUrlLaunch::ResolveShellTarget(dir, L"opennewwindow", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "directory opennewwindow passthrough");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir, L"open", L"--arg").disposition == ShellUrlLaunch::TARGET_BLOCK, "directory with args blocked");
+		Check(ShellUrlLaunch::ResolveShellTarget(L"pl-custom-unknown-scheme-999:hello", L"open", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "unknown non-high-risk custom URI passthrough");
+		Check(ShellUrlLaunch::ResolveShellTarget(L"https://example.invalid/\n", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "control character in target blocked");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir + L"\\missing.lnk", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "missing lnk blocked");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir + L"\\missing.txt", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "missing txt blocked");
 		Check(ShellUrlLaunch::ResolveShellTarget(L"shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", L"open", L"").disposition == ShellUrlLaunch::TARGET_DIRECT, "AppsFolder direct");

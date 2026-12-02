@@ -11,9 +11,8 @@ namespace ShellUrlLaunch
 {
 	static CString StripMatchingQuotes(const CString& value)
 	{
-		if (value.GetLength() >= 2 && value[0] == L'"' && value[value.GetLength() - 1] == L'"')
-			return value.Mid(1, value.GetLength() - 2);
-		return value;
+		const std::wstring stripped = ShellTarget::StripOneMatchingQuotePair(static_cast<LPCWSTR>(value));
+		return CString(stripped.c_str());
 	}
 
 	bool IsWebUrl(const CString& target)
@@ -496,7 +495,7 @@ namespace ShellUrlLaunch
 	TargetResolution ResolveShellTarget(const CString& rawTarget, LPCWSTR verb, const CString& callerArgs)
 	{
 		CString target = StripMatchingQuotes(rawTarget);
-		if (target.IsEmpty() || target.Find(L'"') >= 0)
+		if (target.IsEmpty() || ShellTarget::HasControlOrQuote(static_cast<LPCWSTR>(target)))
 			return MakeBlock(E_INVALIDARG, L"empty or malformed quotes in target");
 
 		if (target.Left(7).CompareNoCase(L"file://") == 0)
@@ -545,7 +544,8 @@ namespace ShellUrlLaunch
 			}
 			if (IsNonFallbackScheme(scheme))
 				return MakeBlock(hr, L"unresolvable network/installer URI");
-			if (hasDelegate || isOpenWith || hr == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION) || hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+			if (hasDelegate || isOpenWith || hr == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION) ||
+				hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
 				return MakePassthrough(isOpenWith ? L"protocol OpenWith" : (hasDelegate ? L"protocol DelegateExecute" : L"unsupported protocol handler"));
 			return MakeBlock(hr, L"invalid URI launch");
 		}
@@ -577,7 +577,7 @@ namespace ShellUrlLaunch
 			return MakeBlock(HRESULT_FROM_WIN32(attrError ? attrError : ERROR_FILE_NOT_FOUND), L"target not found");
 		if (attrs & FILE_ATTRIBUTE_DIRECTORY)
 		{
-			if (callerArgs.IsEmpty() && (!verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"explore")))
+			if (callerArgs.IsEmpty() && ShellTarget::IsFolderVerb(verb))
 				return MakePassthrough(L"directory");
 			return MakeBlock(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"directory with arguments or unsupported verb");
 		}
@@ -632,7 +632,8 @@ namespace ShellUrlLaunch
 		}
 		if (strictExt)
 			return MakeBlock(hr, L"unresolvable script or installer");
-		if (hasDelegate || isOpenWith || hr == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION) || hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+		if (hasDelegate || isOpenWith || hr == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION) ||
+			hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
 			return MakePassthrough(isOpenWith ? L"file OpenWith" : (hasDelegate ? L"file DelegateExecute" : L"unsupported file handler"));
 		return MakeBlock(hr, L"file association resolution failed");
 	}

@@ -34,9 +34,9 @@ struct Options {
 #else
     std::wstring api = L"com";
 #endif
-    std::wstring target, args, cwd, pl, output, profile = L"Test", verb = L"open", closeFolder;
+    std::wstring target, args, cwd, pl, output, profile = L"Test", verb = L"open", closeFolder, shellClass;
     bool invoke = false, waitExit = false, named = false, byref = false, dispatchView = false;
-    bool idlist = false, idlistNull = false, invokeIdList = false, verbNull = false;
+    bool idlist = false, idlistNull = false, invokeIdList = false, verbNull = false, doEnvSubst = false;
     int shellVersion = 2;
 } options;
 
@@ -510,6 +510,7 @@ int wmain(int argc, wchar_t** argv)
         if (key == L"--idlist-null") { options.idlistNull = true; continue; }
         if (key == L"--invoke-idlist") { options.invokeIdList = true; continue; }
         if (key == L"--verb-null") { options.verbNull = true; continue; }
+        if (key == L"--doenvsubst") { options.doEnvSubst = true; continue; }
         if (key == L"--help") {
 #ifdef PROXYLANE_XP_PROBE
             puts("XP SP3 x86 probe: defaults to CLSID_Shell and notepad.exe in the Windows system directory.\n"
@@ -537,6 +538,7 @@ int wmain(int argc, wchar_t** argv)
         else if (key == L"--verb") options.verb = value;
         else if (key == L"--output") options.output = value;
         else if (key == L"--close-folder") options.closeFolder = value;
+        else if (key == L"--class") options.shellClass = value;
         else if (key == L"--shell-version") options.shellVersion = _wtoi(value.c_str());
         else return 2;
     }
@@ -546,7 +548,7 @@ int wmain(int argc, wchar_t** argv)
         if (!length || length >= _countof(system)) return 2;
         options.target = std::wstring(system) + L"\\notepad.exe";
     }
-    if ((options.api != L"com" && options.api != L"com-factory" && options.api != L"com-extended" && options.api != L"com-dispatch" && options.api != L"local" && options.api != L"factory" && options.api != L"extended" && options.api != L"shell" && options.api != L"storage" && options.api != L"select-item") || (options.verb != L"open" && options.verb != L"runas" && options.verb != L"pl-noassoc")) return 2;
+    if ((options.api != L"com" && options.api != L"com-factory" && options.api != L"com-extended" && options.api != L"com-dispatch" && options.api != L"local" && options.api != L"factory" && options.api != L"extended" && options.api != L"shell" && options.api != L"storage" && options.api != L"select-item") || (options.verb != L"open" && options.verb != L"explore" && options.verb != L"opennewwindow" && options.verb != L"runas" && options.verb != L"pl-noassoc")) return 2;
     if (!options.output.empty()) { FILE* stream = NULL; if (_wfreopen_s(&stream, options.output.c_str(), L"w", stdout)) return 2; }
     printf("Caller hook=%u\n", GetModuleHandleW(sizeof(void*) == 8 ? L"ProxyLaneHook64.dll" : L"ProxyLaneHook32.dll") != NULL);
     fflush(stdout);
@@ -665,6 +667,8 @@ int wmain(int argc, wchar_t** argv)
             info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
             if (options.invokeIdList) info.fMask |= SEE_MASK_INVOKEIDLIST;
             else if (options.idlist || options.idlistNull) info.fMask |= SEE_MASK_IDLIST;
+            if (!options.shellClass.empty()) { info.fMask |= SEE_MASK_CLASSNAME; info.lpClass = options.shellClass.c_str(); }
+            if (options.doEnvSubst) info.fMask |= SEE_MASK_DOENVSUBST;
             info.lpIDList = pidl;
             info.lpVerb = options.verbNull ? NULL : options.verb.c_str();
             info.lpFile = (options.idlist || options.idlistNull || options.invokeIdList) ? NULL : options.target.c_str();

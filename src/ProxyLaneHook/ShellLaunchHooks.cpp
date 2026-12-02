@@ -317,24 +317,6 @@ namespace
         HRESULT hr = CallCom([&] { return realClass(clsid, context, server, iid, output); });
         return DiscoverResult(hr, iid, output, ClassFactory);
     }
-    bool IsFolderVerb(LPCWSTR verb) {
-        return !verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"explore");
-    }
-    bool IsDirectoryPath(LPCWSTR file, LPCWSTR directory) {
-        if (!file || !*file) return false;
-        std::wstring candidate(file);
-        if (candidate.size() > 1 && candidate.front() == L'"' && candidate.back() == L'"')
-            candidate = candidate.substr(1, candidate.size() - 2);
-        if (candidate.find(L"://") != std::wstring::npos) return false;
-        if (PathIsRelativeW(candidate.c_str()) && directory && *directory) {
-            const std::wstring relative = std::wstring(directory) + L"\\" + candidate;
-            const DWORD relAttrs = GetFileAttributesW(relative.c_str());
-            if (relAttrs != INVALID_FILE_ATTRIBUTES)
-                return (relAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        }
-        const DWORD attrs = GetFileAttributesW(candidate.c_str());
-        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    }
     bool ResolveIdList(LPCITEMIDLIST pidl, std::wstring& target, bool& isFolder) {
         target.clear();
         isFolder = false;
@@ -392,31 +374,56 @@ namespace
         try {
             if (!guard.entered || !buildCommand) return original(info);
             const bool hasIdList = (info->fMask & SEE_MASK_IDLIST) != 0;
-            const bool hasUnsupportedFlags =
-                (info->fMask & SEE_MASK_INVOKEIDLIST) == SEE_MASK_INVOKEIDLIST ||
-                (info->fMask & (SEE_MASK_CLASSNAME | SEE_MASK_CLASSKEY | SEE_MASK_DOENVSUBST)) != 0;
+            const bool hasInvokeIdList = (info->fMask & SEE_MASK_INVOKEIDLIST) == SEE_MASK_INVOKEIDLIST;
+            const bool hasClassKey = (info->fMask & SEE_MASK_CLASSKEY) == SEE_MASK_CLASSKEY;
+            const bool hasClassName = !hasClassKey && (info->fMask & SEE_MASK_CLASSNAME) != 0;
+            const bool hasEnvSubst = (info->fMask & SEE_MASK_DOENVSUBST) != 0;
+            std::wstring expandedFile, expandedDir;
+            LPCWSTR effectiveFile = info->lpFile;
+            LPCWSTR effectiveDir = info->lpDirectory;
+            if (hasEnvSubst) {
+                if ((info->lpFile && *info->lpFile && !ShellTarget::ExpandEnvironment(info->lpFile, expandedFile)) ||
+                    (info->lpDirectory && *info->lpDirectory && !ShellTarget::ExpandEnvironment(info->lpDirectory, expandedDir))) {
+                    const DWORD expandError = GetLastError();
+                    const HRESULT hr = HRESULT_FROM_WIN32(expandError ? expandError : ERROR_INVALID_PARAMETER);
+                    if (reportFailure) reportFailure(info->lpFile, hr);
+                    info->hInstApp = reinterpret_cast<HINSTANCE>(SE_ERR_ACCESSDENIED);
+                    info->hProcess = NULL;
+                    SetLastError(expandError ? expandError : ERROR_INVALID_PARAMETER);
+                    return FALSE;
+                }
+                if (info->lpFile && *info->lpFile) effectiveFile = expandedFile.c_str();
+                if (info->lpDirectory && *info->lpDirectory) effectiveDir = expandedDir.c_str();
+            }
+            const bool isExplicitFolderClass = hasClassName && ShellTarget::IsFolderClassName(info->lpClass);
+            const bool hasBasicUnsupportedFlags =
+                hasInvokeIdList || hasClassKey || (hasClassName && !isExplicitFolderClass);
             std::wstring resolvedTarget;
-            LPCWSTR targetFile = info->lpFile;
+            LPCWSTR targetFile = effectiveFile;
             bool isFolder = false;
             if (hasIdList) {
                 if (!ResolveIdList(static_cast<LPCITEMIDLIST>(info->lpIDList), resolvedTarget, isFolder)) {
                     const HRESULT error = info->lpIDList ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : E_INVALIDARG;
-                    if (reportFailure) reportFailure(info->lpFile, error);
+                    if (reportFailure) reportFailure(effectiveFile, error);
                     info->hInstApp = reinterpret_cast<HINSTANCE>(SE_ERR_ACCESSDENIED);
                     info->hProcess = NULL;
                     SetLastError(HRESULT_FACILITY(error) == FACILITY_WIN32 ? HRESULT_CODE(error) : ERROR_INVALID_PARAMETER);
                     return FALSE;
                 }
                 if (!isFolder) targetFile = resolvedTarget.c_str();
-            } else if (!hasUnsupportedFlags && (!info->lpParameters || !*info->lpParameters) &&
-                       IsFolderVerb(info->lpVerb) && IsDirectoryPath(info->lpFile, info->lpDirectory)) {
+            } else if (!hasBasicUnsupportedFlags && (!info->lpParameters || !*info->lpParameters) &&
+                       ShellTarget::IsFolderVerb(info->lpVerb) && ShellTarget::IsDirectoryPath(effectiveFile, effectiveDir)) {
                 isFolder = true;
             }
-            if (isFolder && !hasUnsupportedFlags && (!info->lpParameters || !*info->lpParameters) && IsFolderVerb(info->lpVerb))
+            const bool allowFolderClass = isFolder && isExplicitFolderClass &&
+                (!effectiveFile || !*effectiveFile || ShellTarget::IsDirectoryPath(effectiveFile, effectiveDir));
+            const bool hasUnsupportedFlags =
+                hasBasicUnsupportedFlags || (hasClassName && !allowFolderClass);
+            if (isFolder && !hasUnsupportedFlags && (!info->lpParameters || !*info->lpParameters) && ShellTarget::IsFolderVerb(info->lpVerb))
                 return original(info);
 
             std::wstring helper, command;
-            HRESULT decision = buildCommand(targetFile, info->lpParameters, info->lpDirectory, info->lpVerb, info->nShow, helper, command);
+            HRESULT decision = buildCommand(targetFile, info->lpParameters, effectiveDir, info->lpVerb, info->nShow, helper, command);
             // Never silently let an unsupported Shell representation launch via
             // Explorer. Ordinary lpFile and non-folder SEE_MASK_IDLIST requests use PL.
             if (decision == S_OK && hasUnsupportedFlags)
@@ -430,8 +437,11 @@ namespace
             }
             if (decision == S_OK) {
                 SHELLEXECUTEINFOW changed = *info;
-                changed.fMask &= ~SEE_MASK_IDLIST;
+                changed.fMask &= ~(SEE_MASK_IDLIST | SEE_MASK_DOENVSUBST | SEE_MASK_CLASSNAME);
                 changed.lpIDList = NULL;
+                changed.lpClass = NULL;
+                if (hasEnvSubst && info->lpDirectory && *info->lpDirectory)
+                    changed.lpDirectory = expandedDir.c_str();
                 changed.lpFile = helper.c_str(); changed.lpParameters = command.c_str();
                 const BOOL ok = original(&changed); const DWORD error = GetLastError();
                 info->hInstApp = changed.hInstApp; info->hProcess = changed.hProcess;
@@ -545,15 +555,9 @@ bool IsHelper(LPCWSTR path, LPCWSTR host) {
         (!_wcsicmp(name+1,L"ProxyLane.exe") || !_wcsicmp(name+1,L"ProxyLane64.exe") || !_wcsicmp(name+1,L"ProxyLaneARM64.exe"));
 }
 bool ResolveFile(LPCWSTR file, LPCWSTR directory, std::wstring& path) {
-    if (!file || !*file) return false;
-    std::wstring candidate(file);
-    if (candidate.size()>1 && candidate.front()==L'"' && candidate.back()==L'"') candidate=candidate.substr(1,candidate.size()-2);
-    if (candidate.find(L"://")!=std::wstring::npos) return false;
+    std::wstring candidate;
+    if (!ShellTarget::NormalizeLocalCandidate(file, directory, candidate)) return false;
     WCHAR full[32768] = {}; DWORD length = 0;
-    if (PathIsRelativeW(candidate.c_str()) && directory && *directory) {
-        std::wstring relative = std::wstring(directory) + L"\\" + candidate;
-        if (GetFileAttributesW(relative.c_str()) != INVALID_FILE_ATTRIBUTES) candidate = relative;
-    }
     if (candidate.find_first_of(L"\\/") == std::wstring::npos) {
         length = SearchPathW(NULL, candidate.c_str(), L".exe", _countof(full), full, NULL);
         if (!length && AppPaths::Resolve(candidate.c_str(), path))
