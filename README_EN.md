@@ -111,6 +111,21 @@ Enable **Keep recording files** under **Traffic Monitor → Options → Recordin
 
 After stopping monitoring, choose **Options → View saved recording…** and open a recording directory. You can filter sessions and inspect requests, responses and Raw/Hex data without starting the proxy. Each directory includes a format guide for use with other tools or AI agents.
 
+## Direct connection protection
+
+Under **Settings & About → Direct connection protection**, specify which executables to block from connecting directly to the internet. ProxyLane applies outbound Windows Firewall rules that allow each matching program to connect only to `127.0.0.1`. Connections handled by ProxyLane can reach the internet through its transparent proxy.
+
+**Example paths**
+
+- `C:\Tools\App\app.exe` matches one executable.
+- `%LOCALAPPDATA%\OpenAI\*.exe` matches all EXEs in that directory.
+- `C:\Program Files\App-*\app.exe` matches `app.exe` across version directories.
+- `C:\Tools\App\*` matches every file in that directory, including `worker.bin` and extensionless names such as `worker`.
+
+With file monitoring enabled and the proxy running, ProxyLane watches for file creation and rename events in real time. When an updater places a matching executable such as `App-1.1\app.exe` in the watched directory, ProxyLane starts adding its firewall rule without waiting for the process to launch. In a typical install-then-launch update, the rule is usually in effect before the new version starts, blocking direct internet access from its first connection attempt. If the updater launches the executable immediately after writing it, the first direct connection is blocked only if the rule is already in effect.
+
+**Protection limits.** Each rule applies to the executable that opens the connection. If a script connects through an interpreter, the rule must match the interpreter’s path. ProxyLane cannot guarantee it will intercept every child process. A child that escapes interception and whose path matches no block rule can still connect directly to the internet and leak traffic.
+
 ## Profile Management and Sharing
 
 ### Share One Proxy Profile

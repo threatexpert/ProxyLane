@@ -6,6 +6,7 @@ namespace Localization
 {
 	CString SettingsPath();
 	BOOL Initialize();
+	BOOL Initialize(LPCTSTR preferred);
 	CString Get(LPCTSTR key);
 	CString Format(LPCTSTR key, ...);
 	CString CurrentLanguage();

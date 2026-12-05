@@ -17,7 +17,8 @@ IMPLEMENT_DYNAMIC(CPage5, CModernDialog)
 
 namespace
 {
-	enum { LogonProfileId = 0x2533, LogonPathId, LogonDetailId, LogonTitleId, LogonSubtitleId };
+	enum { LogonProfileId = 0x2533, LogonPathId, LogonDetailId, LogonTitleId, LogonSubtitleId, GuardTitleId, GuardDetailId,
+        StorageDividerId, StartupDividerId, GuardDividerId };
 	LPCTSTR kProjectUrl = _T("https://github.com/threatexpert/ProxyLane");
 }
 
@@ -75,8 +76,8 @@ BOOL CPage5::OnInitDialog()
  if (CWnd* name = GetDlgItem(IDC_ABOUT_NAME)) name->SetFont(&m_boldFont, FALSE);
  m_openSourceCard.SetWindowText(L"");
  const bool portable = ConfigStorage::Path().CompareNoCase(ConfigStorage::PortablePath()) == 0;
- const wchar_t* keys[] = { L"settings.open_folder", portable ? L"settings.use_user" : L"settings.use_portable", L"settings.import", L"settings.export", L"settings.check_update" };
- for (int i = 0; i < 5; ++i) {
+ const wchar_t* keys[] = { L"settings.open_folder", portable ? L"settings.use_user" : L"settings.use_portable", L"settings.import", L"settings.export", L"settings.check_update", L"guard.manage" };
+ for (int i = 0; i < 6; ++i) {
   m_settingsButtons[i].Create(Localization::Get(keys[i]), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, CRect(), this, 0x2500 + i);
   m_settingsButtons[i].SetFont(&m_uiFont);
  }
@@ -88,6 +89,11 @@ BOOL CPage5::OnInitDialog()
  CString mode = Localization::Get(ConfigStorage::Path().CompareNoCase(ConfigStorage::PortablePath()) == 0 ? L"settings.portable_short" : L"settings.user_short");
  m_storageMode.Create(Localization::Get(L"settings.location") + L" · " + mode, child | SS_NOPREFIX, CRect(), this, 0x2521);
  m_storagePath.Create(ConfigStorage::Path(), child | SS_NOPREFIX | SS_PATHELLIPSIS, CRect(), this, 0x2522);
+ for (int i = 0; i < _countof(m_rowDividers); ++i)
+  m_rowDividers[i].Create(L"", child | SS_OWNERDRAW, CRect(), this, StorageDividerId + i);
+ m_guardTitle.Create(Localization::Get(L"guard.title"), child | SS_NOPREFIX, CRect(), this, GuardTitleId);
+ m_guardDetail.Create(Localization::Get(L"guard.description"), child | SS_NOPREFIX, CRect(), this, GuardDetailId);
+ m_guardTitle.SetFont(&m_uiFont); m_guardDetail.SetFont(&m_smallFont);
  const CString logonTitle = Localization::Get(L"logon.title");
  m_logonCheck.SetWindowText(logonTitle);
  m_logonTitle.Create(logonTitle, child | SS_NOPREFIX, CRect(), this, LogonTitleId);
@@ -143,7 +149,8 @@ BEGIN_MESSAGE_MAP(CPage5, CModernDialog)
  ON_WM_MOUSEWHEEL()
  ON_WM_TIMER()
  ON_WM_CTLCOLOR()
- ON_CONTROL_RANGE(BN_CLICKED, 0x2500, 0x2504, &CPage5::OnSettingsAction)
+ ON_WM_DRAWITEM()
+ ON_CONTROL_RANGE(BN_CLICKED, 0x2500, 0x2505, &CPage5::OnSettingsAction)
 	ON_WM_SIZE()
 	ON_NOTIFY(NM_CLICK, IDC_LINK_PROJECT, &CPage5::OnProjectLink)
 	ON_NOTIFY(NM_RETURN, IDC_LINK_PROJECT, &CPage5::OnProjectLink)
@@ -261,6 +268,15 @@ void CPage5::OnUpdateLink(NMHDR*, LRESULT* result)
  if (result) *result = 0;
 }
 
+void CPage5::OnDrawItem(int id, LPDRAWITEMSTRUCT item)
+{
+ if (id >= StorageDividerId && id <= GuardDividerId) {
+  CDC::FromHandle(item->hDC)->FillSolidRect(&item->rcItem, UiTheme::Border());
+  return;
+ }
+ CModernDialog::OnDrawItem(id, item);
+}
+
 HBRUSH CPage5::OnCtlColor(CDC* dc, CWnd* wnd, UINT ctlColor)
 {
  HBRUSH brush = CModernDialog::OnCtlColor(dc, wnd, ctlColor);
@@ -292,7 +308,7 @@ void CPage5::SetUpdateStatus(const CString& text, bool found, bool failed)
 
 BOOL CPage5::UsesSecondaryText(UINT controlId) const
 {
-	if (controlId == 0x2522 || controlId == 0x2524 || controlId == 0x2527 || controlId == 0x2528) return TRUE;
+	if (controlId == GuardDetailId || controlId == 0x2522 || controlId == 0x2524 || controlId == 0x2527 || controlId == 0x2528) return TRUE;
 	switch (controlId)
 	{
 	case LogonPathId:
@@ -329,7 +345,7 @@ void CPage5::LayoutAboutPage()
  };
  const int x = S(8), pad = S(16), width = max(0, client.Width() - x * 2);
  const int inner = max(0, width - pad * 2), right = x + width - pad;
- const int gap = S(8), buttonH = S(30), titleH = S(34);
+ const int gap = S(8), buttonH = S(UiTheme::ControlHeightDip), titleH = S(34);
  place(IDC_STATIC_PAGE_TITLE, x, S(4), width, S(36));
  place(IDC_STATIC_PAGE_SUBTITLE, x, S(38), width, S(18));
  int y = S(62), cardTop = y;
@@ -362,7 +378,13 @@ void CPage5::LayoutAboutPage()
   place(0x2500 + first, right - actions, actionY, firstW, buttonH);
   y += rowH + (stacked ? buttonH + S(8) : 0) + S(4);
  };
+ auto divider = [&](UINT id) {
+  y += gap;
+  place(id, x + pad, y, inner, 1);
+  y += 1 + gap;
+ };
  row(0x2521, 0x2522, 0, 1, true);
+ divider(StorageDividerId);
  row(0x2526, 0x2527, 2, 3, false);
  y += S(8);
  place(0x2530, x, cardTop, width, y - cardTop);
@@ -389,10 +411,18 @@ void CPage5::LayoutAboutPage()
  const int statusHeight = detailHeight(LogonDetailId, inner);
  place(LogonDetailId, x + pad, y, inner, statusHeight);
  y += statusHeight;
- y += gap;
+ divider(StartupDividerId);
+ const int guardButtonW = min(inner, buttonWidth(5));
+ const int guardLabelW = max(1, inner - guardButtonW - gap);
+ const int guardH = max(buttonH, S(22) + detailHeight(GuardDetailId, guardLabelW));
+ place(GuardTitleId, x + pad, y, guardLabelW, S(22));
+ place(GuardDetailId, x + pad, y + S(22), guardLabelW, guardH - S(22));
+ place(0x2505, right - guardButtonW, y + (guardH - buttonH) / 2, guardButtonW, buttonH);
+ y += guardH;
+ divider(GuardDividerId);
  place(IDC_STATIC_LANGUAGE_LABEL, x + pad, y + S(12), inner - S(190), S(20));
  place(IDC_COMBO_LANGUAGE, right - S(172), y + S(7), S(172), S(200));
- m_languageCombo.SetItemHeight(-1, S(24));
+ m_languageCombo.SetItemHeight(-1, S(UiTheme::ComboSelectionHeightDip));
  y += S(52); place(0x2531, x, cardTop, width, y - cardTop);
  y += S(10); cardTop = y;
  const int checkW = buttonWidth(4), textX = x + pad + S(50);
@@ -486,6 +516,7 @@ void CPage5::OnSettingsAction(UINT id)
  CPage1* page = g_MainTab ? g_MainTab->GetPage1() : NULL;
  if (!page) return;
  switch (id - 0x2500) {
+ case 5: g_MainTab->OpenGuardSettings(); break;
  case 0: ShellExecute(m_hWnd, L"open", ConfigStorage::Directory(ConfigStorage::Path()), NULL, NULL, SW_SHOWNORMAL); break;
  case 1: SwitchStorage(); break;
  case 2: page->OnImportAllConfig(); break;

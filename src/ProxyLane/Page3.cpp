@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "ClipboardText.h"
 #include "../ProxyLaneHook/RundllHost.h"
 #include "ProxyLane.h"
 #include "Page3.h"
@@ -1170,6 +1171,7 @@ BEGIN_MESSAGE_MAP(CPage3, CModernDialog)
 	ON_BN_CLICKED(IDC_SELECT_APP, &CPage3::OnBnClickedSelectApp)
 	ON_BN_CLICKED(IDC_TERMINATE_PROCESS, &CPage3::OnBnClickedTerminateProcess)
 	ON_NOTIFY(LVN_ITEMCHANGED, IDC_PSLIST, &CPage3::OnProcessSelectionChanged)
+	ON_WM_CONTEXTMENU()
 	ON_NOTIFY(LVN_COLUMNCLICK, IDC_PSLIST, &CPage3::OnLvnColumnClickProcessList)
 	ON_NOTIFY(NM_CUSTOMDRAW, IDC_PSLIST, &CPage3::OnNMCustomdrawProcessList)
 	ON_MESSAGE(WM_LAUNCH_PANEL_TILE, &CPage3::OnLaunchPanelTile)
@@ -1207,7 +1209,7 @@ void CPage3::LayoutProcessPage()
 
 	const int margin = UiTheme::ScaleForWindow(m_hWnd, 8);
 	const int gap = UiTheme::ScaleForWindow(m_hWnd, 6);
-	const int buttonHeight = UiTheme::ScaleForWindow(m_hWnd, 30);
+	const int buttonHeight = UiTheme::ScaleForWindow(m_hWnd, UiTheme::ControlHeightDip);
 
 	auto textWidth = [this](CModernButton& button, int minimum)
 	{
@@ -3254,6 +3256,44 @@ void CPage3::UpdateSortIndicator()
 		}
 		header->SetItem(column, &item);
 	}
+}
+
+void CPage3::OnContextMenu(CWnd* window, CPoint point)
+{
+    if (window != &m_ListCtrl) { CModernDialog::OnContextMenu(window, point); return; }
+    if (point == CPoint(-1, -1)) {
+        const int row = m_ListCtrl.GetNextItem(-1, LVNI_SELECTED);
+        CRect rect;
+        if (row < 0 || !m_ListCtrl.GetItemRect(row, &rect, LVIR_BOUNDS)) return;
+        point = rect.CenterPoint();
+        m_ListCtrl.ClientToScreen(&point);
+    } else {
+        CPoint client(point);
+        m_ListCtrl.ScreenToClient(&client);
+        int row = m_ListCtrl.HitTest(client);
+        if (row < 0) return;
+        if (!m_ListCtrl.GetItemState(row, LVIS_SELECTED)) {
+            m_ListCtrl.SetItemState(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+            m_ListCtrl.SetItemState(row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        }
+    }
+    // Capture the visible selection before the menu starts its nested message loop.
+    CString paths;
+    POSITION pos = m_ListCtrl.GetFirstSelectedItemPosition();
+    while (pos) {
+        const CString path = m_ListCtrl.GetItemText(m_ListCtrl.GetNextSelectedItem(pos), 3);
+        if (path.IsEmpty()) continue;
+        if (!paths.IsEmpty()) paths += L"\r\n";
+        paths += path;
+    }
+    CModernPopupMenu menu;
+    if (!menu.CreatePopupMenu()) return;
+    menu.AppendMenu(MF_STRING | (paths.IsEmpty() ? MF_GRAYED : 0), 1, Localization::Get(L"page3.copy_paths"));
+    menu.SetItemIcon(1, CModernPopupMenu::COPY);
+    if (menu.TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, this) == 1) {
+        DWORD error = CopyUnicodeText(m_hWnd, paths);
+        if (error) g_MainTab->ShowTransientStatus(Localization::Get(error == ERROR_BUSY ? L"share.clipboard_busy" : L"share.clipboard_failed"), CStatusLabel::TONE_WARNING);
+    }
 }
 
 void CPage3::OnLvnColumnClickProcessList(NMHDR* notifyHeader, LRESULT* result)

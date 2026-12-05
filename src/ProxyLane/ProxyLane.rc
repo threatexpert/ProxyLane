@@ -196,6 +196,9 @@ BEGIN
     CONTROL         "",IDC_PSLIST,"SysListView32",LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_ALIGNLEFT | WS_BORDER | WS_TABSTOP,8,66,354,264,WS_EX_ACCEPTFILES
 END
 
+
+#include "res/GuardDialogs.rc2"
+
 IDD_APPLICATION_PICKER DIALOGEX 0, 0, 330, 220
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 FONT 9, "Segoe UI", 0, 0, 0x1
@@ -307,8 +310,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,5,3,0
- PRODUCTVERSION 1,5,3,0
+ FILEVERSION 1,6,0,0
+ PRODUCTVERSION 1,6,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -324,11 +327,11 @@ BEGIN
         BLOCK "080404b0"
         BEGIN
             VALUE "FileDescription", "ProxyLane"
-            VALUE "FileVersion", "1.5.3.0"
+            VALUE "FileVersion", "1.6.0.0"
             VALUE "InternalName", "ProxyLane"
             VALUE "LegalCopyright", "Copyright (C) 2026 ProxyLane contributors"
             VALUE "ProductName", "ProxyLane"
-            VALUE "ProductVersion", "1.5.3.0"
+            VALUE "ProductVersion", "1.6.0.0"
         END
     END
     BLOCK "VarFileInfo"

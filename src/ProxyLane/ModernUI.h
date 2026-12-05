@@ -4,6 +4,10 @@
 #include <map>
 #include <vector>
 
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
 namespace UiTheme
 {
 	COLORREF WindowBackground();
@@ -52,6 +56,8 @@ namespace UiTheme
 	// Per-monitor DPI where the OS provides it (Windows 10 1607+), otherwise system DPI.
 	int WindowDpi(HWND hWnd);
 	int ScaleForWindow(HWND hWnd, int value);
+	constexpr int ControlHeightDip = 30;
+	constexpr int ComboSelectionHeightDip = 24;
 	// faceName NULL picks the UI face for the current language. The font is
 	// remembered so RescaleUiFonts can recreate it after a DPI change.
 	BOOL CreateUiFont(CFont& font, HWND hWnd, int pointSize,

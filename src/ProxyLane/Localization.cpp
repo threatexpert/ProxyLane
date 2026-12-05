@@ -151,6 +151,11 @@ BOOL Localization::Initialize()
 	TCHAR preferred[32] = { 0 };
 	GetPrivateProfileString(_T("options"), _T("language"), _T("auto"),
 		preferred, _countof(preferred), SettingsPath());
+	return Initialize(preferred);
+}
+
+BOOL Localization::Initialize(LPCTSTR preferred)
+{
 	g_preferredLanguage = preferred;
 	g_currentLanguage = g_preferredLanguage;
 	if (g_currentLanguage.CompareNoCase(_T("zh-CN")) != 0

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "ClipboardText.h"
 #include "ProxyLane.h"
 #include "Page1.h"
 #include "MainTab.h"
@@ -105,21 +106,8 @@ CString ReadClipboard(HWND owner)
 
 void WriteClipboard(HWND owner, const CString& text)
 {
-    const SIZE_T bytes = (text.GetLength() + 1) * sizeof(wchar_t);
-    HGLOBAL data = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!data) throw ProfileShare::Error("share.clipboard_failed");
-    void* target = ::GlobalLock(data);
-    if (!target) { ::GlobalFree(data); throw ProfileShare::Error("share.clipboard_failed"); }
-    memcpy(target, (LPCWSTR)text, bytes);
-    ::GlobalUnlock(data);
-    try
-    {
-        Clipboard clipboard(owner);
-        if (!::EmptyClipboard() || !::SetClipboardData(CF_UNICODETEXT, data))
-            throw ProfileShare::Error("share.clipboard_failed");
-    }
-    catch (...) { ::GlobalFree(data); throw; }
-    // Windows owns data after SetClipboardData succeeds.
+    DWORD error = CopyUnicodeText(owner, text);
+    if (error) throw ProfileShare::Error(error == ERROR_BUSY ? "share.clipboard_busy" : "share.clipboard_failed");
 }
 }
 

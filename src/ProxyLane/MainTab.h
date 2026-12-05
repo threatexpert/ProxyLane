@@ -40,6 +40,7 @@ public:
 	void HideTransientStatus();
 	void SetRunningProfile(LPCTSTR profileName, BOOL running);
 	void RefreshSidebarStatus();
+	void OpenGuardSettings();
 	BOOL IsProxyRunning() const { return m_proxyRunning; }
 	CString GetRunningProfileName() const { return m_runningProfileName; }
 	CString GetRunningRecentProfileId() const { return m_runningRecentProfileId; }
@@ -76,6 +77,11 @@ protected:
 	CFont m_navigationFont;
 	CFont m_brandFont;
 	HICON m_brandIcon;
+    bool m_guardSupported = false;
+    CStatusLabel m_guardStatus;
+    bool m_guardWasEnabled = false, m_guardBackendSeen = false;
+    void UpdateGuardStatus();
+    afx_msg LRESULT OnGuardStartup(WPARAM, LPARAM);
 	CStatusLabel m_sidebarStatus;
 	CStatusLabel m_transientStatus;
 
@@ -83,6 +89,7 @@ protected:
 	afx_msg BOOL OnEraseBkgnd(CDC* dc);
 	afx_msg void OnSize(UINT type, int cx, int cy);
 	afx_msg void OnLButtonDown(UINT flags, CPoint point);
+	afx_msg BOOL OnSetCursor(CWnd* window, UINT hitTest, UINT message);
 	afx_msg void OnMouseMove(UINT flags, CPoint point);
 	afx_msg void OnTimer(UINT_PTR eventId);
 	afx_msg LRESULT OnMouseLeave(WPARAM, LPARAM);

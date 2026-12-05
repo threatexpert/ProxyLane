@@ -713,10 +713,6 @@ BOOL CModernDialog::OnInitDialog()
 	return TRUE;
 }
 
-#ifndef WM_DPICHANGED
-#define WM_DPICHANGED 0x02E0
-#endif
-
 BEGIN_MESSAGE_MAP(CModernDialog, CDialog)
 	ON_WM_SIZE()
 	ON_WM_ERASEBKGND()

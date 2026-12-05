@@ -338,6 +338,7 @@ public:
 	afx_msg void OnBnClickedStopProxy();
 	afx_msg void OnBnClickedTestProxy();
 	afx_msg LRESULT OnRecentApplicationsChanged(WPARAM, LPARAM);
+	afx_msg void OnContextMenu(CWnd* window, CPoint point);
 	afx_msg void OnLvnColumnClickProcessList(NMHDR* notifyHeader, LRESULT* result);
 	afx_msg void OnNMCustomdrawProcessList(NMHDR* notifyHeader, LRESULT* result);
 	afx_msg LRESULT OnWindowFinderBegin(WPARAM, LPARAM);

@@ -1,0 +1,5 @@
+#include <afxres.h>
+#include "../src/ProxyLane/resource.h"
+#include "../src/ProxyLane/res/GuardDialogs.rc2"
+IDR_LANG_ZH_CN RCDATA "../src/ProxyLane/locales/zh-CN.json"
+IDR_LANG_EN_US RCDATA "../src/ProxyLane/locales/en-US.json"

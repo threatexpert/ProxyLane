@@ -20,11 +20,14 @@ protected:
 	CCardFrame m_openSourceCard;
 	HICON m_aboutIcon;
 	void LayoutAboutPage();
- CModernButton m_settingsButtons[5];
+ CModernButton m_settingsButtons[6];
  CCardFrame m_configCard, m_preferencesCard;
  CFont m_smallFont, m_boldFont;
  CStatic m_storageMode, m_storagePath, m_transferTitle, m_transferInfo;
  CToggleButton m_logonCheck;
+ CStatic m_rowDividers[3];
+ afx_msg void OnDrawItem(int id, LPDRAWITEMSTRUCT item);
+ CStatic m_guardTitle, m_guardDetail;
  CStatic m_logonTitle, m_logonSubtitle;
  CStatic m_logonProfile, m_logonPath, m_logonDetail;
  afx_msg void OnLogonClick();

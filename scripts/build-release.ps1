@@ -118,6 +118,10 @@ try {
     foreach ($platform in @('Win32', 'x64')) {
         & $msbuild src/ProxyLane.sln /m /t:Build /p:Configuration=Release "/p:Platform=$platform" /v:minimal "/flp:logfile=$logDirectory\$platform.log;verbosity=normal"
         if ($LASTEXITCODE) { throw "$platform build failed; see $logDirectory" }
+        & $msbuild tests/DirectGuardTests.vcxproj /t:Build /p:Configuration=Release "/p:Platform=$platform" /v:minimal
+        if ($LASTEXITCODE) { throw "$platform native direct protection test build failed." }
+        & ".\tests\bin\$platform\Release\DirectGuardTests.exe"
+        if ($LASTEXITCODE) { throw "$platform direct protection tests failed." }
         & ".\tests\bin\$platform\Release\ProxyLaneTests.exe"
         if ($LASTEXITCODE) { throw "$platform unit tests failed." }
     }

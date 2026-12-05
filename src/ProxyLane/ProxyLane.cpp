@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "DirectGuard.h"
 #include "ConfigStorage.h"
 #include "ProxyLane.h"
 #include "ProxyLaneDlg.h"
@@ -145,6 +146,7 @@ CProxyLaneApp theApp;
 
 BOOL CProxyLaneApp::InitInstance()
 {
+	if (DirectGuard::Dispatch(GetCommandLineW(), m_automationExitCode)) return FALSE;
 	// A real process for callers to wait/resume, without UI, configuration writes,
 	// profile forwarding, or the normal x86-to-x64 bootstrap.
 	DWORD launcherExitCode=0;

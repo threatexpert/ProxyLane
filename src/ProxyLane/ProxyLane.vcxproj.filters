@@ -53,6 +53,13 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="ProcessListAccessibility.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="DirectGuard.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="GuardFiles.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="GuardGroup.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="GuardPolicy.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="GuardMonitor.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="GuardFirewall.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="GuardDialog.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="MainTab.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -146,6 +153,10 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="ProcessListAccessibility.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="ClipboardText.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="DirectGuard.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="GuardGroup.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="GuardPolicy.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="MainTab.h">
       <Filter>头文件</Filter>
     </ClInclude>

@@ -8,6 +8,7 @@ from ctypes import wintypes as W
 from datetime import datetime
 from pathlib import Path
 import shutil
+import contextlib
 import subprocess
 import sys
 import uuid
@@ -73,12 +74,45 @@ def deny_child_queries(process):
     assert not denied and error == 5, (denied, error)
 
 
+@contextlib.contextmanager
+def preserve_text_clipboard():
+    import win32clipboard as clip
+    from ProfileSharingE2ETests import clipboard_read
+    # Never replace rich content on the interactive desktop. Preserve all original
+    # text formats, and leave any subsequent copy made by the user alone.
+    formats = {}
+    clip.OpenClipboard()
+    try:
+        fmt = clip.EnumClipboardFormats(0)
+        while fmt:
+            if fmt not in (1, 7, 13, 16):
+                raise RuntimeError("Clipboard contains non-text data; skipping clipboard writes")
+            formats[fmt] = clip.GetClipboardData(fmt)
+            fmt = clip.EnumClipboardFormats(fmt)
+        sequence = clip.GetClipboardSequenceNumber()
+    finally:
+        clip.CloseClipboard()
+    copied = []
+    try:
+        yield copied, sequence
+    finally:
+        if copied and clipboard_read() in copied:
+            clip.OpenClipboard()
+            try:
+                if clip.GetClipboardData(13) in copied:
+                    clip.EmptyClipboard()
+                    for fmt, value in formats.items():
+                        clip.SetClipboardData(fmt, value)
+            finally:
+                clip.CloseClipboard()
+
+
 def run():
     assert C.sizeof(C.c_void_p) == 8
     directory = Path('build/qa/process-list-' + uuid.uuid4().hex[:8]).resolve()
     directory.mkdir(parents=True)
     for name in ('ProxyLane64.exe', 'ProxyLaneHook64.dll', 'ProxyLaneHook32.dll'):
-        source = Path(sys.argv[1]) if name == 'ProxyLane64.exe' and len(sys.argv) > 1 else Path('bin') / name
+        source = Path(sys.argv[1]) if name == 'ProxyLane64.exe' and len(sys.argv) > 1 and not sys.argv[1].startswith('--') else Path('bin') / name
         shutil.copy2(source, directory / name)
     (directory / 'portable.flag').touch()
     (directory / 'ProxyLane.ini').write_text('[options]\nlanguage=zh-CN\nlastselected=ProcessTest\n[proxy_ProcessTest]\nType=SOCKS5\nHost=127.0.0.1\nPort=9\nTransport=PLAIN\n', encoding='utf-8')
@@ -88,7 +122,8 @@ def run():
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(180)'],
                                  creationflags=subprocess.CREATE_NO_WINDOW)
         expected_time = datetime.fromtimestamp(psutil.Process(child.pid).create_time()).strftime('%Y-%m-%d %H:%M:%S')
-        deny_child_queries(child)
+        if "--test-copy" not in sys.argv:
+            deny_child_queries(child)
         owner = subprocess.Popen([str(directory / 'ProxyLane64.exe')], cwd=directory,
                                  creationflags=subprocess.CREATE_NO_WINDOW)
         main = wait_for(lambda: next((w for w in windows(owner.pid) if not USER.GetParent(w)), None), 'GUI')
@@ -139,6 +174,59 @@ def run():
                 return [cell(row, column) for column in range(4)]
             return None
 
+        if "--test-copy" in sys.argv:
+            import win32gui
+            import win32process
+            import win32clipboard as clip
+            from ProfileSharingE2ETests import clipboard_read
+
+            wait_for(lambda: send(view, 0x1004) >= 2, "populated process list")
+            candidates = {str(child.pid), str(owner.pid), str(__import__("os").getpid())}
+            def matching_rows():
+                rows = [i for i in range(send(view, 0x1004)) if cell(i, 0) in candidates and cell(i, 3)]
+                return rows[:2] if len(rows) >= 2 else None
+            send(page, 0x111, 1009, 0)
+            choices = wait_for(matching_rows, "two test-owned processes with paths")
+
+            def copy_rows(rows, copied, sequence):
+                for index, state in [(-1, 0)] + [(index, 2) for index in rows]:
+                    item = Item(state=state, stateMask=2)
+                    assert write(handle, memory, C.byref(item), C.sizeof(item), None)
+                    send(view, 0x102b, index, memory)
+                send(view, 0x1013, rows[0], 0)
+                expected = "\r\n".join(cell(i, 3) for i in rows)
+                if len(rows) == 1:
+                    win32gui.PostMessage(page, 0x007b, view, -1)  # Keyboard menu.
+                else:
+                    bounds = W.RECT()
+                    assert write(handle, memory, C.byref(bounds), C.sizeof(bounds), None)
+                    assert send(view, 0x100e, rows[0], memory)  # LVM_GETITEMRECT
+                    assert read(handle, memory, C.byref(bounds), C.sizeof(bounds), None)
+                    point = ((bounds.top + bounds.bottom)//2 << 16) | 12
+                    win32gui.PostMessage(view, 0x204, 2, point)
+                    win32gui.PostMessage(view, 0x205, 0, point)
+                def menu_window():
+                    result = []
+                    def visit(hwnd, _):
+                        if win32process.GetWindowThreadProcessId(hwnd)[1] == owner.pid and win32gui.GetClassName(hwnd) == "#32768":
+                            result.append(hwnd)
+                    win32gui.EnumWindows(visit, None)
+                    return next(iter(result), None)
+                popup = wait_for(menu_window, "process context menu")
+                assert clip.GetClipboardSequenceNumber() == sequence, "Clipboard changed during test"
+                copied.append(expected)
+                from ChainViewProbe import ChainView, Variant
+                accessible = ChainView(popup, {})
+                assert accessible.count() == 1
+                accessible.call(25, [Variant], accessible.child(0))  # accDoDefaultAction on Copy.
+                accessible.call(2, [])  # Release
+                wait_for(lambda: clipboard_read() == expected, "copied selected paths in row order")
+            with preserve_text_clipboard() as (copied, sequence):
+                copy_rows(choices[:1], copied, sequence)
+                copy_rows(choices, copied, clip.GetClipboardSequenceNumber())
+            print("PASS process context menu copies single and multiple full paths", flush=True)
+
+            return
         row = wait_for(find_child, 'owned child in process list')
         assert Path(sys.executable).name.lower() in row[1].lower(), row
         assert row[2] == expected_time, (row, expected_time)
@@ -211,4 +299,6 @@ def run():
 
 
 if __name__ == '__main__':
+    if "--test-copy" in sys.argv and kernel.GetModuleHandleW("ProxyLaneHook64.dll"):
+        assert C.WinDLL("ProxyLaneHook64.dll").gp_UnhookWinsock()
     run()

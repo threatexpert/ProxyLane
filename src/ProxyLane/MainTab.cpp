@@ -3,6 +3,7 @@
 #include "MainTab.h"
 #include "ModernUI.h"
 #include "Localization.h"
+#include "DirectGuard.h"
 
 namespace
 {
@@ -10,6 +11,7 @@ namespace
 	const UINT kTransientStatusId = 0x1007;
 	const UINT_PTR kTransientStatusTimer = 0x1008;
 	const UINT kSidebarStatusId = 0x1009;
+	const UINT kGuardStatusId = 0x1010;
 	const UINT_PTR kTrafficRateTimer = 0x100A;
 
 	CString FormatTrafficRate(double bytesPerSecond)
@@ -54,6 +56,7 @@ CMainTab::CMainTab()
 
 CMainTab::~CMainTab()
 {
+	DirectGuard::Leave();
 	if (m_brandIcon) ::DestroyIcon(m_brandIcon);
 	g_MainTab = NULL;
 }
@@ -112,6 +115,17 @@ BOOL CMainTab::CreateTabCtrl(CWnd* parent)
 	}
 	m_sidebarStatus.SetFont(&m_navigationFont, FALSE);
 	m_sidebarStatus.SetBackdropColor(UiTheme::SidebarBackground());
+	m_guardStatus.Create(L"", WS_CHILD | SS_OWNERDRAW | SS_NOTIFY, CRect(), this, kGuardStatusId);
+	m_guardStatus.SetFont(&m_navigationFont);
+	m_guardStatus.SetInlineStyle(TRUE);
+	m_guardStatus.SetBackdropColor(UiTheme::SidebarBackground());
+	m_guardSupported = DirectGuard::Supported();
+	if (m_guardSupported) DirectGuard::Join();
+	const DirectGuard::Status protection = DirectGuard::Read();
+	m_guardWasEnabled = protection.enabled;
+	UpdateGuardStatus();
+	if (m_guardSupported)
+		SetTimer(0x1011, 2000, NULL);
 	RefreshSidebarStatus();
 
 	CWnd* statusParent = GetTopLevelParent();
@@ -137,6 +151,9 @@ BOOL CMainTab::CreateTabCtrl(CWnd* parent)
 }
 
 BEGIN_MESSAGE_MAP(CMainTab, CWnd)
+	ON_MESSAGE(WM_APP + 184, OnGuardStartup)
+	ON_CONTROL(STN_CLICKED, kGuardStatusId, OpenGuardSettings)
+	ON_WM_SETCURSOR()
 	ON_WM_PAINT()
 	ON_WM_ERASEBKGND()
 	ON_WM_SIZE()
@@ -307,6 +324,8 @@ void CMainTab::PositionWnd()
 		const int sidebarMargin = UiTheme::ScaleForWindow(m_hWnd, 10);
 		const int sidebarStatusHeight = UiTheme::ScaleForWindow(m_hWnd,
 			m_proxyRunning ? 112 : 56);
+		const int guardHeight = UiTheme::ScaleForWindow(m_hWnd, 33);
+		if (m_guardStatus.GetSafeHwnd()) m_guardStatus.MoveWindow(sidebarMargin, content.bottom - sidebarStatusHeight - guardHeight - 3, NavigationWidth() - 2 * sidebarMargin, guardHeight);
 		m_sidebarStatus.MoveWindow(
 			sidebarMargin,
 			content.bottom - sidebarStatusHeight,
@@ -453,8 +472,13 @@ void CMainTab::SetRunningProfile(LPCTSTR profileName, BOOL running)
 
 	const BOOL wasRunning = m_proxyRunning;
 	m_proxyRunning = running;
+	if (m_guardSupported && running != wasRunning) {
+        DirectGuard::SetRunning(running != FALSE);
+        if (running) PostMessage(WM_APP + 184);
+    }
 	m_runningProfileName = running ? name : _T("");
 	m_runningRecentProfileId = recentId;
+	UpdateGuardStatus();
 	if (m_currentPage == PAGE_ABOUT) m_page5.RefreshLogonStartup();
 	if (m_page1.GetSafeHwnd()) m_page1.SendMessage(WM_RECENT_APPLICATIONS_CHANGED);
 	if (m_sidebarStatus.GetSafeHwnd())
@@ -481,8 +505,68 @@ void CMainTab::SetRunningProfile(LPCTSTR profileName, BOOL running)
 		mainWindow->PostMessage(WM_PROXY_STATUS_CHANGED);
 }
 
+BOOL CMainTab::OnSetCursor(CWnd* window, UINT hitTest, UINT message)
+{
+    if (window == &m_guardStatus && hitTest == HTCLIENT) {
+        ::SetCursor(::LoadCursor(NULL, IDC_HAND));
+        return TRUE;
+    }
+    return CWnd::OnSetCursor(window, hitTest, message);
+}
+
+void CMainTab::OpenGuardSettings()
+{
+    DirectGuard::Open(GetSafeHwnd(), false);
+}
+
+LRESULT CMainTab::OnGuardStartup(WPARAM, LPARAM) {
+    if (m_proxyRunning && DirectGuard::Read().enabled) {
+        DirectGuard::Open(GetSafeHwnd(), true);
+    }
+    return 0;
+}
+void CMainTab::UpdateGuardStatus() {
+    if (!m_guardStatus.GetSafeHwnd()) return;
+    const DirectGuard::Status s = DirectGuard::Read();
+    const bool live = m_proxyRunning && s.enabled && s.running;
+    CString caption;
+    const bool warning = live && (s.failed || s.problem);
+    auto tone = warning ? CStatusLabel::TONE_WARNING : CStatusLabel::TONE_NEUTRAL;
+    if (!m_proxyRunning) {
+        caption = Localization::Get(s.configured ? L"guard.configured" : L"guard.unconfigured");
+    } else if (live && s.checking) {
+        caption = Localization::Get(L"guard.checking");
+        if (!warning) tone = CStatusLabel::TONE_INFO;
+    } else if (live && s.monitoring && !warning) {
+        caption = Localization::Get(L"guard.active");
+        tone = CStatusLabel::TONE_SUCCESS;
+    } else {
+        caption = Localization::Format(L"guard.count", s.active);
+    }
+    CString previous;
+    m_guardStatus.GetWindowText(previous);
+    if (previous != caption || m_guardStatus.GetTone() != tone)
+        m_guardStatus.SetStatus(caption, tone);
+    m_guardStatus.SetDetailText(caption + L"\r\n" + Localization::Get(L"guard.open_settings"));
+    const bool visible = DirectGuard::Supported();
+    if (((m_guardStatus.GetStyle() & WS_VISIBLE) != 0) != visible)
+        m_guardStatus.ShowWindow(visible ? SW_SHOWNA : SW_HIDE);
+    bool prompt = !m_guardWasEnabled && s.enabled;
+    m_guardWasEnabled = s.enabled;
+    const bool lostBackend = m_guardBackendSeen && !s.running;
+    m_guardBackendSeen = s.running;
+    if ((prompt || lostBackend) && m_proxyRunning && s.enabled && !s.running) PostMessage(WM_APP + 184);
+    if (prompt) DirectGuard::SuggestLogon(GetSafeHwnd(), m_runningProfileName);
+}
 void CMainTab::OnTimer(UINT_PTR eventId)
 {
+	if (eventId == 0x1011) {
+        UpdateGuardStatus();
+        bool edit = false;
+        if (DirectGuard::RetryPending(edit) && (edit || m_proxyRunning))
+            DirectGuard::Open(GetSafeHwnd(), !edit);
+        return;
+    }
 	if (eventId == kTrafficRateTimer)
 	{
 		UpdateTrafficRates(FALSE);

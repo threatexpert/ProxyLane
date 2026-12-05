@@ -1,0 +1,587 @@
+﻿#include "stdafx.h"
+#include "GuardPolicy.h"
+#include "GuardGroup.h"
+#include "Localization.h"
+#include <cstdio>
+#include <netfw.h>
+#include <mutex>
+#include <thread>
+#include <shlwapi.h>
+#include <shlobj.h>
+CWinApp application;
+using namespace Guard;
+namespace
+{
+void Expect(bool yes, const char *what)
+{
+    if (!yes)
+    {
+        fprintf(stderr, "FAIL %s\n", what);
+        throw Error{L"Native protection test failed"};
+    }
+    printf("PASS %s\n", what);
+}
+void Wait(const std::function<bool()> &fn, const char *name)
+{
+    DWORD start = GetTickCount();
+    while (!fn() && GetTickCount() - start < 10000)
+        Sleep(20);
+    Expect(fn(), name);
+}
+struct State
+{
+    std::mutex lock;
+    Paths paths;
+    Text failAdd, failRemove;
+    unsigned delay = 0;
+    std::map<Text, Text, Less> groups;
+    Text Group(const Text &path)
+    {
+        std::lock_guard<std::mutex> l(lock);
+        auto it = groups.find(path);
+        return it == groups.end() ? Text() : it->second;
+    }
+    std::vector<Text> changes;
+    bool Has(const Text &p)
+    {
+        std::lock_guard<std::mutex> l(lock);
+        return paths.count(p) != 0;
+    }
+};
+struct Fake : Policy
+{
+    State &s;
+    Fake(State &s) : s(s)
+    {
+    }
+    Text Health() override
+    {
+        return {};
+    }
+    void Ensure(const Text &p, const Text &groups, bool createIfMissing) override
+    {
+        std::lock_guard<std::mutex> l(s.lock);
+        if (s.delay) Sleep(s.delay);
+        if (!createIfMissing && !s.paths.count(p)) return;
+        s.groups[p] = groups;
+        if (p == s.failAdd)
+            throw Error{L"test add"};
+        if (s.paths.insert(p).second)
+            s.changes.push_back(L"+" + p);
+    }
+    void Remove(const Text &p) override
+    {
+        std::lock_guard<std::mutex> l(s.lock);
+        if (p == s.failRemove)
+            throw Error{L"test remove"};
+        s.groups.erase(p);
+        if (s.paths.erase(p))
+            s.changes.push_back(L"-" + p);
+    }
+    void Verify(const Text &p) override
+    {
+        if (!s.Has(p))
+            throw Error{L"Not found"};
+    }
+};
+Rule Pattern(Text group, Text path, bool sub = false)
+{
+    Rule r;
+    r.group = group;
+    r.path = path;
+    r.recursive = sub;
+    r.Prepare();
+    return r;
+}
+void Make(const Text &p)
+{
+    if (!CreateDirectoryW(p.c_str(), nullptr))
+        Win(GetLastError());
+}
+void File(const Text &p)
+{
+    auto h = CreateFileW(p.c_str(), GENERIC_WRITE, 7, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        Win(GetLastError());
+    CloseHandle(h);
+}
+struct Fixture
+{
+    Text dir, key;
+    CRegKey store;
+    Fixture()
+    {
+        Text tmp = Parent(OwnImage());
+        GUID g;
+        Check(CoCreateGuid(&g));
+        WCHAR id[40];
+        StringFromGUID2(g, id, 40);
+        dir = Join(tmp, L"PL-native-guard-" + Text(id));
+        Make(dir);
+        key = L"Software\\ProxyLane.Tests\\" + Text(id);
+        Win(store.Create(HKEY_CURRENT_USER, key.c_str()));
+    }
+    ~Fixture()
+    {
+        store.Close();
+        CRegKey parent;
+        parent.Open(HKEY_CURRENT_USER, L"Software\\ProxyLane.Tests", KEY_WRITE);
+        parent.RecurseDeleteKey(key.substr(key.rfind(L'\\') + 1).c_str());
+        // All children are files and directories created by this fixture.
+        Text paths = dir + L'\0';
+        SHFILEOPSTRUCTW op = {};
+        op.wFunc = FO_DELETE;
+        op.pFrom = paths.c_str();
+        op.fFlags = FOF_NO_UI;
+        SHFileOperationW(&op);
+    }
+};
+void Test(bool live)
+{
+    Fixture fixture;
+    const auto &root = fixture.dir;
+    auto dir = fixture.dir;
+    auto held = Join(dir, L"status-probe");
+    WriteTextFile(held, L"first");
+    HANDLE reader = CreateFileW(held.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (reader == INVALID_HANDLE_VALUE) Win(GetLastError());
+    std::thread releaseReader([reader] { Sleep(65); CloseHandle(reader); });
+    try { WriteTextFile(held, L"second"); }
+    catch (...) { releaseReader.join(); throw; }
+    releaseReader.join();
+    Expect(ReadTextFile(held) == L"second", "replace a status file after a transient reader releases it");
+    auto v1 = Join(dir, L"app-1");
+    Make(v1);
+    auto app = Join(v1, L"app.exe"), other = Join(v1, L"other.exe");
+    File(app);
+    File(other);
+    if (!SetEnvironmentVariableW(L"PL_GUARD_TEST_ROOT", dir.c_str())) Win(GetLastError());
+    auto one = Pattern(L"A", Join(dir, L"app-*\\app.exe")), all = Pattern(L"B", LR"(%pl_guard_test_root%\app-*\\\*.exe)");
+    Expect(all.Matches(other) && Equal(all.root, dir), "environment wildcard uses expanded watch root and repeated separators");
+    Expect(one.Matches(app) && !one.Matches(other), "version wildcard and exact executable");
+    for (const auto &name : {L"worker.bin", L"worker"})
+    {
+        Text path = Join(v1, name);
+        Expect(Pattern({}, path).Matches(path) && Pattern({}, Join(v1, L"*")).Matches(path) && !all.Matches(path),
+               "exact and wildcard paths support arbitrary or absent extensions");
+    }
+    Expect(Pattern({}, LR"(C:\*)").Matches(LR"(C:\x)"), "allow a one-character name in the drive root");
+    bool rejected = false;
+    try { Pattern({}, v1 + L"\\"); } catch (const Error &) { rejected = true; }
+    Expect(rejected, "a trailing separator needs a filename or pattern");
+    auto unicode = Pattern(L"国际", Join(dir, L"Éditeur-*\\Äpp.exe"));
+    Expect(unicode.Matches(Join(dir, L"éditeur-2\\äpp.EXE")), "Unicode case-insensitive path matching");
+    auto deep = all;
+    deep.recursive = true;
+    auto nested = Join(v1, L"sub\\tool.exe");
+    Expect(!all.Matches(nested) && deep.Matches(nested), "optional recursion");
+    CRegKey settings;
+    Win(settings.Create(fixture.store, L"Settings"));
+    Win(settings.SetStringValue(L"Configuration",
+                                L"1\n0123456789abcdef0123456789abcdef\n<rules><rule group=\"A &amp; B\" "
+                                L"path=\"C:\\Apps\\*.exe\" note=\"v1\" recursive=\"false\" /></rules>"));
+    InitializeStore(root, fixture.store);
+    auto cfg = Load(root);
+    Expect(cfg.rules.size() == 1 && cfg.rules[0].group == L"A & B", "reads managed-format configuration");
+    InitializeStore(root, nullptr);
+    Expect(Load(root).owner == cfg.owner && Load(root).rules.size() == 1, "existing XML wins on subsequent startup");
+    auto independent = Join(dir, L"independent");
+    Make(independent);
+    InitializeStore(independent, fixture.store, root);
+    auto fresh = Load(independent);
+    Expect(!fresh.watch && fresh.rules.empty() && fresh.owner != cfg.owner, "fresh store starts unprotected and owns separate rules");
+    cfg.rules = {one, all, Pattern(L"PL", OwnImage())};
+    Commit(root, cfg);
+    Expect(Load(root).rules[0].path == one.path && Load(root).rules.size() == cfg.rules.size(),
+           "native settings round trip");
+    Expect(Load(root).rules[1].path == all.path, "environment expression preserved in saved XML");
+    if (!SetEnvironmentVariableW(L"PL_GUARD_TEST_ROOT", independent.c_str())) Win(GetLastError());
+    auto changed = Load(root);
+    Expect(changed.version != cfg.version && Equal(changed.rules[1].root, independent),
+           "environment change updates the effective policy and watch directory");
+    if (!SetEnvironmentVariableW(L"PL_GUARD_TEST_ROOT", nullptr)) Win(GetLastError());
+    bool undefined = false;
+    try { Load(root); }
+    catch (const Error &e) { undefined = e.message.find(L"%pl_guard_test_root%") != Text::npos; }
+    auto repair = Load(root, true);
+    Expect(undefined && !repair.rules[1].pathError.empty() && repair.rules[1].path == all.path,
+           "unavailable environment variable is diagnosed and remains editable");
+    if (!SetEnvironmentVariableW(L"PL_GUARD_TEST_ROOT", dir.c_str())) Win(GetLastError());
+    Config stale = cfg;
+    Commit(root, cfg);
+    bool conflict = false;
+    try
+    {
+        Commit(root, stale);
+    }
+    catch (const Error &)
+    {
+        conflict = true;
+    }
+    Expect(conflict, "stale editor cannot overwrite newer rules");
+    // Probe a disposable copy so the final cleanup can unlink every fixture after it exits.
+    auto probe = Join(dir, L"self-probe.exe");
+    auto alias = Join(dir, L"alias.exe");
+    if (!CopyFileW(OwnImage().c_str(), probe.c_str(), TRUE) || !CreateHardLinkW(alias.c_str(), probe.c_str(), nullptr))
+        Win(GetLastError());
+    Text args = L"\"" + probe + L"\" --probe-self \"" + alias + L"\"";
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(probe.c_str(), &args[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+        Win(GetLastError());
+    CHandle process(pi.hProcess), primary(pi.hThread);
+    DWORD code = 1;
+    WaitForSingleObject(process, INFINITE);
+    GetExitCodeProcess(process, &code);
+    Expect(code == 0, "exclude a hard link to the current executable");
+    CComPtr<INetFwRule> detached;
+    Check(detached.CoCreateInstance(__uuidof(NetFwRule)));
+    ConfigureScope(detached);
+    Expect(CorrectScope(detached), "native firewall COM accepts outbound all-protocol IPv4/IPv6 scope");
+    CComBSTR addresses;
+    Check(detached->get_RemoteAddresses(&addresses));
+    Expect(Text(addresses).find(L"::/1") != Text::npos && Text(addresses).find(L"8000::/1") != Text::npos &&
+               Text(addresses).find(L"::/0") == Text::npos,
+           "IPv6 covers both halves without a rejected zero prefix");
+    Check(detached->put_Protocol(1));
+    Expect(!CorrectScope(detached), "reject narrower ICMP-only rule");
+    auto systemPolicy = OpenFirewall();
+    systemPolicy->Health();
+    bool missing = false;
+    try
+    {
+        systemPolicy->Verify(app);
+    }
+    catch (const Error &)
+    {
+        missing = true;
+    }
+    Expect(missing, "read Windows Firewall without committing a rule");
+    if (live)
+    {
+        auto f = OpenFirewall();
+        try
+        {
+            f->Ensure(app);
+            f->Verify(app);
+            CComPtr<INetFwPolicy2> system;
+            Check(system.CoCreateInstance(__uuidof(NetFwPolicy2)));
+            CComPtr<INetFwRules> rules;
+            Check(system->get_Rules(&rules));
+            Text legacy = IdentityName(app);
+            Text hash = legacy.substr(legacy.rfind(L'.') + 1);
+            Text combined = L"ProxyLane.DirectGuard [A / B] app.exe · " + hash;
+            Text changed = L"ProxyLane.DirectGuard [办公｜工具] app.exe · " + hash;
+            auto installed = [&](const Text &name) {
+                CComPtr<INetFwRule> rule;
+                HRESULT hr = rules->Item(CComBSTR(name.c_str()), &rule);
+                if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return false;
+                Check(hr);
+                return rule && CorrectScope(rule);
+            };
+            f->Ensure(app, L"A / B");
+            Expect(installed(combined) && !installed(legacy), "migrate legacy block in place");
+            f = OpenFirewall();
+            f->Verify(app);
+            f->Ensure(app, L"办公|工具");
+            Expect(installed(changed) && !installed(combined), "change group on existing block after restart");
+            f->Ensure(app, L"办公|工具");
+            f->Ensure(app);
+            Expect(installed(legacy) && !installed(changed), "clear group and preserve block");
+            f->Ensure(app, L"A / B");
+            f = OpenFirewall();
+            f->Remove(app);
+            Expect(!installed(combined), "remove grouped block after restart");
+        }
+        catch (...)
+        {
+            OpenFirewall()->Remove(app);
+            throw;
+        }
+        f->Remove(app);
+        for (const auto *name : {L"worker.bin", L"worker"})
+        {
+            Text path = Join(v1, name);
+            if (!CopyFileW(OwnImage().c_str(), path.c_str(), TRUE)) Win(GetLastError());
+            try
+            {
+                f->Ensure(path);
+                OpenFirewall()->Verify(path);
+            }
+            catch (...)
+            {
+                f->Remove(path);
+                throw;
+            }
+            f->Remove(path);
+        }
+        printf("PASS installed and verified outbound blocks for .bin and extensionless process images\n");
+        printf("PASS live firewall add / verify / remove\n");
+    }
+    CHandle profile(CreateEventW(nullptr, TRUE, TRUE, nullptr));
+    CHandle monitoring(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    State state;
+    auto row = [&](const Text &p) {
+        auto ledger = ReadLedger(root);
+        auto it = ledger.find(p);
+        return it == ledger.end() ? Entry() : it->second;
+    };
+    auto edit = [&](std::vector<Rule> rules, bool watch = true) {
+        cfg.watch = watch;
+        cfg.rules = rules;
+        Commit(root, cfg);
+    };
+    {
+        Worker w(root, profile, [&] { return std::unique_ptr<Policy>(new Fake(state)); }, monitoring);
+        Wait([&] { return state.Has(app) && state.Has(other) && row(OwnImage()).state == L"self"; },
+             "initial apply and self-exclusion");
+        Expect(state.Group(app) == L"A / B" && state.Group(other) == L"B", "aggregate overlapping groups per path");
+        Wait([&] { return WaitForSingleObject(monitoring, 0) == WAIT_OBJECT_0 && w.Monitoring(); },
+             "signal live protection after initial scan and watcher setup");
+        auto renamed = one;
+        renamed.group = L"Tools";
+        edit({renamed, all, renamed});
+        Wait([&] { return state.Group(app) == L"B / Tools"; }, "renamed groups deduplicate on reapply");
+        auto v2 = Join(dir, L"app-2");
+        Make(v2);
+        auto next = Join(v2, L"app.exe");
+        Wait([&] { return state.Has(next); }, "directory notification pre-registers a known executable name");
+        File(next);
+        auto stage = Join(dir, L"staged"), v3 = Join(dir, L"app-3");
+        Make(stage);
+        File(Join(stage, L"third.exe"));
+        if (!MoveFileW(stage.c_str(), v3.c_str()))
+            Win(GetLastError());
+        Wait([&] { return state.Has(Join(v3, L"third.exe")); }, "renamed directory discovery");
+        DeleteFileW(other.c_str());
+        Wait([&] { return row(other).state == L"missing" && state.Has(other); }, "uninstall grace period");
+        File(other);
+        Wait([&] { return row(other).state == L"active"; }, "same-path reinstall");
+        auto replacement = Join(dir, L"new.exe");
+        File(replacement);
+        auto extra = Pattern(L"C", replacement);
+        edit({one, extra});
+        Wait([&] { return state.Has(replacement) && !state.Has(other) && state.Has(app); },
+             "hot edit keeps shared rule and removes obsolete path");
+        {
+            std::lock_guard<std::mutex> l(state.lock);
+            Expect(std::find(state.changes.begin(), state.changes.end(), L"+" + replacement) <
+                       std::find(state.changes.begin(), state.changes.end(), L"-" + other),
+                   "add before remove");
+            state.failRemove = replacement;
+        }
+        edit({one});
+        Wait([&] { return row(replacement).state == L"failed" && state.Has(replacement); },
+             "failed removal retained for retry");
+        {
+            std::lock_guard<std::mutex> l(state.lock);
+            state.failRemove.clear();
+            state.failAdd = replacement;
+        }
+        w.Refresh();
+        Wait([&] { return !state.Has(replacement); }, "retry failed removal");
+        edit({one, extra});
+        Wait([&] { return row(replacement).state == L"failed"; }, "failed addition reported");
+        {
+            std::lock_guard<std::mutex> l(state.lock);
+            state.failAdd.clear();
+        }
+        w.Refresh();
+        Wait([&] { return state.Has(replacement); }, "retry failed addition");
+        ResetEvent(profile);
+        w.Refresh();
+        Wait([&] { return !w.Busy(); }, "profile stop releases directory watchers");
+        Expect(WaitForSingleObject(monitoring, 0) == WAIT_TIMEOUT && !w.Monitoring(), "stopped watcher clears live protection");
+        auto paused = Join(dir, L"app-paused");
+        Make(paused);
+        auto pausedApp = Join(paused, L"app.exe");
+        File(pausedApp);
+        Sleep(150);
+        Expect(!state.Has(pausedApp) && state.Has(app), "rules persist while monitoring is paused");
+        edit({one}, false);
+        Wait([&] { return state.Has(pausedApp) && !state.Has(replacement); }, "one-time save while stopped");
+        SetEvent(profile);
+        edit({one});
+        w.Refresh();
+        auto v4 = Join(dir, L"app-4");
+        Make(v4);
+        auto last = Join(v4, L"app.exe");
+        File(last);
+        Wait([&] { return state.Has(last); }, "resume catches up");
+        DeleteFileW(app.c_str());
+        Wait([&] { return row(app).state == L"missing"; }, "missing recorded");
+        {
+            Lock lock(root);
+            auto e = row(app);
+            e.missing = Now() - 900000000000ULL;
+            Record(root, e);
+        }
+        w.Refresh();
+        Wait([&] { return !state.Has(app); }, "expire missing path after 24 hours");
+        DeleteFileW(next.c_str());
+        w.Refresh(true);
+        Wait([&] { return !state.Has(next); }, "explicit cleanup");
+        edit({}, false);
+        Wait([&] { return !state.Has(last) && ReadLedger(root).empty(); },
+             "removing final pattern releases owned rules");
+    }
+    auto batch = Join(dir, L"batch");
+    Make(batch);
+    for (unsigned i = 0; i < 50; ++i)
+        File(Join(batch, std::to_wstring(i) + L".exe"));
+    auto future = Join(batch, L"future");
+    fresh.watch = true;
+    fresh.rules = {Pattern(L"Batch", Join(batch, L"*.exe")), Pattern(L"Future", Join(future, L"*"))};
+    Commit(independent, fresh);
+    // Retain an actual old-format XML file during quota recovery.
+    const Text xmlPath = Join(independent, configFilename);
+    Text oldXml = ReadTextFile(xmlPath);
+    oldXml.insert(oldXml.find(L"<rules ") + 6, L" limit=\"50\"");
+    WriteTextFile(xmlPath, oldXml);
+    fresh = Load(independent);
+    Paths matches;
+    Scan(Pattern({}, Join(root, L"*"), true), StateFolder(root),
+         {[] { return false; }, [](const Text &) {}, [&](const Text &p) { matches.insert(p); },
+          [](const Text &, DWORD error) { Win(error); }});
+    Expect(matches.count(held) && std::none_of(matches.begin(), matches.end(), [&](const Text &p) {
+        return Within(p, StateFolder(root));
+    }), "recursive all-files scan includes extensionless files and skips the guard's own ledger");
+    State bulk;
+    bulk.delay = 10;
+    auto factory = [&] { return std::unique_ptr<Policy>(new Fake(bulk)); };
+    auto paused = [&] { return ReadSummary(independent).applied == L"paused:" + fresh.version; };
+    {
+        Worker w(independent, profile, factory);
+        Wait([&] { return ReadSummary(independent).active == 50 && w.Monitoring(); }, "monitoring armed with 50 existing paths");
+        Make(future);
+        const auto next = Join(future, L"new.bin");
+        File(next);
+        Wait([&] { return bulk.Has(next) && ReadSummary(independent).active == 51 && w.Monitoring(); },
+             "new directory and 51st path protected without another approval");
+    }
+    unsigned expected = 51;
+    for (const Text reason : {L"已达到授权的路径数量。请打开配置，核对并保存后继续。",
+                              L"Approved path limit reached. Review the rules and save to continue."})
+    {
+        auto previous = ReadSummary(independent);
+        previous.applied = L"paused:" + fresh.version;
+        previous.problem = reason;
+        WriteSummary(independent, previous);
+        auto path = Join(future, std::to_wstring(++expected));
+        File(path);
+        Worker w(independent, profile, factory);
+        Wait([&] { return bulk.Has(path) && w.Monitoring() && ReadSummary(independent).applied == fresh.version; },
+             "old quota pause resumes and catches up without editing the XML");
+    }
+    for (unsigned i = 0; i < 55; ++i)
+        File(Join(future, L"update-" + std::to_wstring(i) + L".exe"));
+    {
+        Worker w(independent, profile, factory);
+        Wait([&] { return w.Checked() > 1; }, "batch began applying");
+        w.CancelApply();
+        Wait(paused, "user cancellation persists for this configuration revision");
+        Expect(!w.Monitoring() && ReadSummary(independent).active < expected + 55, "cancel stops before completing batch");
+    }
+    {
+        Worker w(independent, profile, factory);
+        Wait([&] { return !w.Busy(); }, "explicit cancellation stays paused across restart");
+        Expect(paused() && !w.Monitoring(), "manual pause preserved during upgrade");
+        Commit(independent, fresh);
+        Wait([&] { return ReadSummary(independent).active == expected + 55 && w.Monitoring(); },
+             "explicit save resumes remaining paths beyond the old quota");
+    }
+    UseOwnerToken(GetCurrentProcess());
+    wchar_t local[MAX_PATH];
+    Check(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local));
+    auto tokenRule = Pattern(L"Local", LR"(%LOCALAPPDATA%\OpenAI\\\*.exe)");
+    Expect(Equal(tokenRule.root, Join(local, L"OpenAI")) && tokenRule.Matches(Join(tokenRule.root, L"new.exe")),
+           "owner-token expansion resolves LOCALAPPDATA and matches a new executable");
+
+}
+} // namespace
+int wmain(int argc, wchar_t **argv)
+{
+    if (!AfxWinInit(GetModuleHandleW(nullptr), nullptr, GetCommandLineW(), 0))
+        return 2;
+    if (argc == 3 && !wcscmp(argv[1], L"--probe-self"))
+        return Self(argv[2]) ? 0 : 1;
+    HRESULT h = CoInitialize(nullptr);
+    if (FAILED(h))
+        return 2;
+    int result = 0;
+    try
+    {
+        if (argc == 3 && !wcscmp(argv[1], L"--group-name"))
+            wprintf(L"%ls\n", Group(GetCurrentProcess(), argv[2]).Name(L"").c_str());
+        else if (argc == 3 && !wcscmp(argv[1], L"--shared-fixture"))
+        {
+            Localization::Initialize(L"en-US");
+            INITCOMMONCONTROLSEX cc = {sizeof(cc), ICC_WIN95_CLASSES};
+            InitCommonControlsEx(&cc);
+            State state;
+            Group group(GetCurrentProcess(), argv[2]);
+            ServeGroup(group, argv[2], [&] { return std::unique_ptr<Policy>(new Fake(state)); }, [] {});
+        }
+        else if (argc == 4 && !wcscmp(argv[1], L"--race-client"))
+        {
+            const Text root = argv[2], tag = argv[3];
+            Group group(GetCurrentProcess(), root);
+            GroupClient client(root);
+            CHandle start(group.Event(L"TestStart", true)), finish(group.Event((L"TestExit" + tag).c_str(), true));
+            File(Join(root, tag + L".joined"));
+            if (WaitForSingleObject(start, 20000) != WAIT_OBJECT_0) Win(ERROR_TIMEOUT);
+            client.SetRunning(true);
+            client.Request(false, [&]() -> HANDLE {
+                auto exe = OwnImage();
+                Text command = L"\"" + exe + L"\" --shared-fixture \"" + root + L"\"";
+                STARTUPINFOW si = {sizeof(si)};
+                PROCESS_INFORMATION pi = {};
+                if (!CreateProcessW(exe.c_str(), &command[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+                    Win(GetLastError());
+                CloseHandle(pi.hThread);
+                CHandle process(pi.hProcess);
+                WriteTextFile(Join(root, tag + L".backend"), std::to_wstring(pi.dwProcessId));
+                return process.Detach();
+            });
+            File(Join(root, tag + L".requested"));
+            if (WaitForSingleObject(finish, 60000) != WAIT_OBJECT_0) Win(ERROR_TIMEOUT);
+        }
+        else if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"--ui-fixture"))
+        {
+            chinese = argc == 3 && !wcscmp(argv[2], L"zh-CN");
+            Localization::Initialize(chinese ? L"zh-CN" : L"en-US");
+            INITCOMMONCONTROLSEX cc = {sizeof(cc), ICC_WIN95_CLASSES};
+            InitCommonControlsEx(&cc);
+            Fixture f;
+            // Windows supplies ProgramFiles at process startup. Set the example roots inside this fixture.
+            if (!SetEnvironmentVariableW(L"ProgramFiles", Join(f.dir, L"Programs").c_str()) ||
+                !SetEnvironmentVariableW(L"LOCALAPPDATA", Join(f.dir, L"Local").c_str()) ||
+                !SetEnvironmentVariableW(L"USERPROFILE", f.dir.c_str()))
+                Win(GetLastError());
+            State state;
+            state.delay = 40; // Leave the bulk-apply cancel button observable in the real dialog.
+            Config config;
+            for (const auto *name : {L"alpha.exe", L"beta.exe"})
+            {
+                auto path = Join(f.dir, name);
+                File(path);
+                config.rules.push_back(Pattern(L"", path));
+                state.failAdd = path;
+            }
+            Commit(f.dir, config);
+            CHandle profile(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
+                show(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+            Worker worker(f.dir, profile, [&] { return std::unique_ptr<Policy>(new Fake(state)); });
+            ShowManager(GetCurrentProcess(), f.dir, worker, show, profile);
+        }
+        else
+            Test(argc == 2 && !wcscmp(argv[1], L"--live-firewall"));
+    }
+    catch (const Error &e)
+    {
+        fwprintf(stderr, L"%ls\n", e.message.c_str());
+        result = 1;
+    }
+    CoUninitialize();
+    return result;
+}
