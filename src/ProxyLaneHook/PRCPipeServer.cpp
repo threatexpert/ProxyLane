@@ -664,6 +664,10 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 				m_pPRC->m_pGlobalProxy->GetLogInstance()->OnChildInjectionResult(
 					&hnpi,
 					hdr.flag != 0);
+				if (hdr.flag == 2) {
+					hnpi.szAppPath[_countof(hnpi.szAppPath)-1] = L'\0';
+					m_pPRC->m_pGlobalProxy->GetLogInstance()->OnShellHelperChild(hnpi);
+				}
 			}
 			break;
 

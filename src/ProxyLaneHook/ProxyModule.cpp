@@ -290,12 +290,12 @@ BOOL WINAPI gp_InjectAndResumeShellChild(const PROCESS_INFORMATION* process,
 		if (!pipe.Connect(CString(pipeName))) return pipe.GetLastError() ? pipe.GetLastError() : ERROR_PIPE_NOT_CONNECTED;
 		bool replied = false;
 		if (!pipe.PRCShouldInjectNewProcess(&child, false, false, &replied))
-			return replied ? ERROR_ACCESS_DENIED : ERROR_BROKEN_PIPE;
+			return replied ? ERROR_ACCESS_DISABLED_BY_POLICY : ERROR_BROKEN_PIPE;
 		SetLastError(ERROR_SUCCESS);
 		const BOOL injected = ProxyLaneInjectSuspendedProcess(process->hProcess, process->hThread,
 			process->dwProcessId, process->dwThreadId, pipeName, CreateProcessW);
 		const DWORD injectionError = GetLastError();
-		const BOOL notified = pipe.PRCNotifyChildInjectionResult(&child, injected);
+		const BOOL notified = pipe.PRCNotifyChildInjectionResult(&child, injected, true);
 		if (!injected) return injectionError ? injectionError : ERROR_DLL_INIT_FAILED;
 		if (!notified) return ERROR_BROKEN_PIPE;
 		// This is bootstrap preparation success, not a synchronous DLL-ready receipt.

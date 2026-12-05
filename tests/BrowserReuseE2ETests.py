@@ -158,11 +158,12 @@ Transport=PLAIN
             marker = directory / 'launched.pid'
             marker.unlink(missing_ok=True)
             if shell_launch:
-                # Same metadata as the URL helper after association resolution.
+                # Actual private Shell-helper path after association resolution.
                 # Host itself was started with --auto: the old global guard must
                 # not suppress this request's browser-reuse observation.
                 helper = subprocess.Popen([str(directory / 'ProxyLane64.exe'), '--auto',
                     '--profile', 'BrowserTest', '--wait-exit', '--literal-arguments',
+                    '--shell-pipe', pipe,
                     '--show-window', '1', '--working-directory', str(directory), '--run', str(executable)],
                     cwd=directory, creationflags=subprocess.CREATE_NO_WINDOW)
                 processes.append(helper)
@@ -285,7 +286,7 @@ Transport=PLAIN
         USER.EnumChildWindows(main, visit, 0)
         assert len(pages) == 1
         view = USER.GetDlgItem(pages[0], 1007)
-        assert USER.IsWindowVisible(view)
+        wait_for(lambda: USER.IsWindowVisible(view), 'process page after posted navigation')
         # The old transient banner obscured the next action for 3.2 seconds.
         banner = USER.GetDlgItem(main, 0x1007)
         assert banner and not USER.IsWindowVisible(banner), 'Transient banner still covers actions'

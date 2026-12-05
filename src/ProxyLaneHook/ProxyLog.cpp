@@ -22,6 +22,11 @@ BOOL CProxyLog::LaunchAppFromShell(const AppLauncherRequest& request, AppLaunche
     return FALSE;
 }
 
+void CProxyLog::OnShellHelperChild(const HookNewProcessInfo& child)
+{
+    for (IProxyLog* p = m_pNext; p; p = p->m_pNext) p->OnShellHelperChild(child);
+}
+
 BOOL CProxyLog::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response)
 {
     for (IProxyLog* p = m_pNext; p; p = p->m_pNext)

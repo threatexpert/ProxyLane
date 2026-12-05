@@ -71,6 +71,12 @@ void LogShellHelperFailure(LPCWSTR pipeName, LPCWSTR target, DWORD error)
 {
     CString message;
     message.Format(L"[Shell] Failed \x00b7 %s \x00b7 error=%lu \x00b7 no direct fallback", target, error);
+    LogShellHelperMessage(pipeName, message);
+}
+
+void LogShellHelperMessage(LPCWSTR pipeName, LPCWSTR textMessage)
+{
+    CString message(textMessage);
     OutputDebugStringW(message);
     if (!pipeName || !*pipeName) return;
     HANDLE pipe = CreateFileW(pipeName, GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES, 0, NULL,

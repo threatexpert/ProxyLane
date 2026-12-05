@@ -13,6 +13,7 @@
 #include "AppVersion.h"
 #include "AppLauncher.h"
 #include "ShellUrlLaunch.h"
+#include "ShellHelperLifetime.h"
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -187,6 +188,10 @@ BOOL CProxyLaneApp::InitInstance()
 		m_automationExitCode = AUTOMATION_EXIT_INVALID_COMMAND_LINE;
 		return FALSE;
 	}
+	const bool shellHelperContext = m_automationOptions.enabled && m_automationOptions.waitExit &&
+		m_automationOptions.literalArguments && !m_automationOptions.shellPipe.IsEmpty();
+	ShellHelperLifetime shellLifetime;
+	if (shellHelperContext && !m_automationOptions.packaged) shellLifetime.CaptureParent();
 	// A missing INI at sign-in is an error, even if the registered name matches a factory default.
 	const bool storageReady = forwardsToNative || m_automationOptions.logonStart || ConfigStorage::Initialize();
 	const DWORD storageError = GetLastError();
@@ -238,9 +243,7 @@ BOOL CProxyLaneApp::InitInstance()
 	}
 
 	// Resolve non-executable Shell associations (URL schemes, .url files, local documents, scripts)
-	// in the helper's caller environment before forwarding the real executable to the GUI.
-	const bool shellHelperContext = m_automationOptions.waitExit &&
-		m_automationOptions.literalArguments && !m_automationOptions.shellPipe.IsEmpty();
+	// in the helper's caller environment before creating the real executable.
 	if (m_automationOptions.enabled && !m_automationOptions.packaged &&
 		(ShellUrlLaunch::IsUriTarget(m_automationOptions.targetPath) || shellHelperContext))
 	{
@@ -259,6 +262,10 @@ BOOL CProxyLaneApp::InitInstance()
 			m_automationOptions.literalArguments = TRUE;
 			m_automationOptions.shellVerb.Empty();
 		}
+		else if (shellHelperContext && resolution.disposition == ShellUrlLaunch::TARGET_DIRECT)
+		{
+			m_automationOptions.targetPath = resolution.resolvedTarget;
+		}
 		else if (resolution.disposition == ShellUrlLaunch::TARGET_BLOCK ||
 			resolution.disposition == ShellUrlLaunch::TARGET_PASSTHROUGH)
 		{
@@ -270,38 +277,82 @@ BOOL CProxyLaneApp::InitInstance()
 		}
 	}
 
-	// Shell's runas has already performed UAC. Keep this token for the real
-	// target rather than forwarding to a medium-integrity GUI and prompting again.
-	if (m_automationOptions.enabled && m_automationOptions.waitExit && m_automationOptions.elevated &&
-		!m_automationOptions.packaged && !m_automationOptions.shellPipe.IsEmpty() && IsUserAnAdmin())
+	// Both ordinary and elevated Shell helpers own creation and injection. The
+	// target talks to the existing PRC host; no GUI/profile owner is started here.
+	if (shellHelperContext && !m_automationOptions.packaged)
 	{
 		CString command = QuoteCommandLineArgument(m_automationOptions.targetPath);
 		if (!m_automationOptions.initialArguments.IsEmpty()) command += L" " + m_automationOptions.initialArguments;
 		STARTUPINFO startup = { sizeof(startup) }; PROCESS_INFORMATION process = {};
 		if (m_automationOptions.showWindow >= 0) { startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = static_cast<WORD>(m_automationOptions.showWindow); }
-		BOOL created = CreateProcessW(m_automationOptions.targetPath, command.GetBuffer(), NULL, NULL, FALSE, CREATE_SUSPENDED, NULL,
+		BOOL created = FALSE;
+		if (!m_automationOptions.elevated || IsUserAnAdmin())
+			created = CreateProcessW(m_automationOptions.targetPath, command.GetBuffer(), NULL, NULL, FALSE, CREATE_SUSPENDED, NULL,
 			m_automationOptions.workingDirectory.IsEmpty() ? NULL : static_cast<LPCWSTR>(m_automationOptions.workingDirectory), &startup, &process);
+		else SetLastError(ERROR_ELEVATION_REQUIRED);
+		DWORD createError = created ? ERROR_SUCCESS : GetLastError();
 		command.ReleaseBuffer();
+		// A manifest may demand elevation even when Shell used the open verb.
+		// Relaunch this helper through UAC, retaining its PRC and literal arguments.
+		if (!created && createError == ERROR_ELEVATION_REQUIRED && !IsUserAnAdmin()) {
+			AutomationOptions elevated = m_automationOptions;
+			elevated.elevated = TRUE;
+			CString parameters = BuildAutomationCommandLine(elevated, NULL);
+			WCHAR executable[32768];
+			DWORD length = GetModuleFileNameW(NULL, executable, _countof(executable));
+			SHELLEXECUTEINFOW shell = { sizeof(shell) };
+			shell.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+			shell.lpVerb = L"runas"; shell.lpFile = executable; shell.lpParameters = parameters;
+			shell.lpDirectory = m_automationOptions.workingDirectory.IsEmpty() ? NULL : static_cast<LPCWSTR>(m_automationOptions.workingDirectory);
+			shell.nShow = SW_HIDE;
+			BOOL elevatedStarted = FALSE;
+			if (!length) createError = GetLastError();
+			else if (length >= _countof(executable)) createError = ERROR_INSUFFICIENT_BUFFER;
+			else {
+				elevatedStarted = ShellExecuteExW(&shell);
+				createError = elevatedStarted ? (shell.hProcess ? ERROR_SUCCESS : ERROR_INVALID_HANDLE) : GetLastError();
+			}
+			if (elevatedStarted && shell.hProcess) {
+				DWORD code; bool parentFirst;
+				const bool waited = shellLifetime.Wait(shell.hProcess, code, parentFirst);
+				const DWORD error = waited ? ERROR_SUCCESS : GetLastError();
+				CloseHandle(shell.hProcess);
+				if (waited) SetAutomationTargetExitCode(code);
+				else { LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, error); m_automationExitCode = AUTOMATION_EXIT_COMMAND_FORWARD_FAILED; }
+				return FALSE;
+			}
+		}
 		if (!created) {
-			DWORD error = GetLastError();
-			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, error);
+			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, createError);
 			m_automationExitCode = AUTOMATION_EXIT_CREATE_PROCESS_FAILED; return FALSE;
 		}
 		if (!gp_InjectAndResumeShellChild(&process, m_automationOptions.targetPath, command,
 			CStringA(m_automationOptions.shellPipe))) {
 			const DWORD error = GetLastError();
-			TerminateProcess(process.hProcess, AUTOMATION_EXIT_INJECTION_FAILED);
+			m_automationExitCode = error == ERROR_ACCESS_DISABLED_BY_POLICY ?
+				AUTOMATION_EXIT_POLICY_BLOCKED : AUTOMATION_EXIT_INJECTION_FAILED;
+			TerminateProcess(process.hProcess, m_automationExitCode);
 			CloseHandle(process.hThread);
 			CloseHandle(process.hProcess);
 			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, error);
-			m_automationExitCode = AUTOMATION_EXIT_INJECTION_FAILED;
 			return FALSE;
 		}
 		CloseHandle(process.hThread);
-		DWORD code = 0;
-		if (WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &code);
+		DWORD code; bool parentFirst;
+		const bool waited = shellLifetime.Wait(process.hProcess, code, parentFirst);
+		const DWORD waitError = waited ? ERROR_SUCCESS : GetLastError();
 		CloseHandle(process.hProcess);
-		SetAutomationTargetExitCode(code);
+		if (!waited) {
+			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, waitError);
+			m_automationExitCode = AUTOMATION_EXIT_COMMAND_FORWARD_FAILED;
+		} else {
+			CString message;
+			message.Format(L"[Shell] Helper exit: source=%s, parent=%lu, target=%lu, code=%lu, parent_error=%lu",
+				parentFirst ? (shellLifetime.ParentError() ? L"parent-unavailable" : L"parent") : L"target",
+				shellLifetime.ParentId(), process.dwProcessId, code, shellLifetime.ParentError());
+			LogShellHelperMessage(m_automationOptions.shellPipe, message);
+			SetAutomationTargetExitCode(code);
+		}
 		return FALSE;
 	}
 

@@ -32,7 +32,7 @@ public:
 
 	BOOL PRCShouldInjectNewProcess(LPHookNewProcessInfo lphnpi, bool recordOnly = false, bool queryOnly = false, bool* replied = NULL);
 	BOOL PRCResolveShellLaunch(const ShellLaunchQueryRequest* request, ShellLaunchQueryResponse* response, bool* supported = NULL);
-	BOOL PRCNotifyChildInjectionResult(LPHookNewProcessInfo lphnpi, BOOL succeeded);
+	BOOL PRCNotifyChildInjectionResult(LPHookNewProcessInfo lphnpi, BOOL succeeded, bool shellHelper = false);
 	BOOL PRCNotifyChildReleased(LPHookNewProcessInfo lphnpi);
 	BOOL PRCRegisterProcessIdentity(LPHookProcessIdentityInfo identity);
 

@@ -42,7 +42,7 @@ struct AutomationOptions
 	int showWindow; // -1 keeps the ordinary CLI's default STARTUPINFO.
 	std::vector<CString> targetArguments;
 	CString bootstrapEventName;
-	CString shellPipe; // Shell runas helper already owns the requested elevated token.
+	CString shellPipe; // Internal Shell helper creates/injects locally using this existing PRC host.
 	CString shellVerb;
 };
 

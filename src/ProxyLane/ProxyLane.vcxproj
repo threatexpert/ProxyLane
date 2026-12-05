@@ -432,6 +432,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClInclude Include="AutomationOptions.h" />
     <ClInclude Include="ShellUrlLaunch.h" />
     <ClInclude Include="AutomationProcessWait.h" />
+    <ClInclude Include="ShellHelperLifetime.h" />
     <ClInclude Include="Base64.h" />
     <ClInclude Include="BoundedLogQueue.h" />
     <ClInclude Include="IniFile.h" />

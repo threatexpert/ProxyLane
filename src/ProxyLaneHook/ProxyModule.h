@@ -251,6 +251,7 @@ public:
 		OnConnectionFailure(client, processName, STAGE_CONNECT, error);
 	}
 	virtual BOOL ResolveShellLaunchDecision(const ShellLaunchQueryRequest&, ShellLaunchQueryResponse&) { return FALSE; }
+	virtual void OnShellHelperChild(const HookNewProcessInfo&) {}
 };
 
 

@@ -317,12 +317,14 @@ BOOL CPRCPipeClient::PRCResolveShellLaunch(const ShellLaunchQueryRequest* reques
 
 BOOL CPRCPipeClient::PRCNotifyChildInjectionResult(
 	LPHookNewProcessInfo lphnpi,
-	BOOL succeeded)
+	BOOL succeeded, bool shellHelper)
 {
 	PRCPipeDataHead hdr;
 
 	hdr.action = PRCPD_CHILD_INJECTION_RESULT;
-	hdr.flag = succeeded ? 1 : 0;
+	// Flag 2 is still success to older hosts; it additionally requests the GUI's
+	// browser-handoff observation for a locally created Shell-helper target.
+	hdr.flag = succeeded ? (shellHelper ? 2 : 1) : 0;
 	hdr.dataSize = sizeof(*lphnpi);
 
 	if(!WritePipe(&hdr, sizeof(hdr)))

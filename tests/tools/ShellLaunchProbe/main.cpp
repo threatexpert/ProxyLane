@@ -311,6 +311,7 @@ static int Record(const wchar_t* path)
         image, cwd, GetCommandLineW());
     STARTUPINFOW startup = {sizeof(startup)}; GetStartupInfoW(&startup);
     fwprintf(file, L"startflags=%lu\nshow=%u\n", startup.dwFlags, startup.wShowWindow);
+    fwprintf(file, L"admin=%u\n", IsUserAnAdmin() != FALSE);
     fclose(file); return 0;
 }
 
@@ -485,6 +486,47 @@ static int Benchmark(const wchar_t* output)
 
 int wmain(int argc, wchar_t** argv)
 {
+    // A Squirrel-like child: its real parent must exit before work can continue.
+    if (argc == 3 && !wcscmp(argv[1], L"--squirrel-child")) {
+        HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, ParentPid());
+        if (!parent || Record(argv[2])) return 102;
+        DWORD waited = WaitForSingleObject(parent, 60000);
+        CloseHandle(parent);
+        if (waited != WAIT_OBJECT_0) return 103;
+        wchar_t image[32768]; GetModuleFileNameW(NULL, image, _countof(image));
+        std::wstring report = std::wstring(argv[2]) + L".child";
+        std::wstring command = Quote(image) + L" --record " + Quote(report);
+        STARTUPINFOW startup = {sizeof(startup)}; PROCESS_INFORMATION child = {};
+        if (!CreateProcessW(image, &command[0], NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child)) return 104;
+        CloseHandle(child.hThread);
+        WaitForSingleObject(child.hProcess, 30000); CloseHandle(child.hProcess);
+        return Record((std::wstring(argv[2]) + L".done").c_str());
+    }
+    // Shell caller whose exit is controlled independently of the returned helper.
+    if (argc == 8 && (!wcscmp(argv[1], L"--parent-shell") || !wcscmp(argv[1], L"--parent-shell-denied"))) {
+        HANDLE release = OpenEventW(SYNCHRONIZE, FALSE, argv[3]);
+        if (!release) return 105;
+        if (!wcscmp(argv[1], L"--parent-shell-denied")) {
+            SECURITY_DESCRIPTOR sd; ACL acl;
+            if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+                !InitializeAcl(&acl, sizeof(acl), ACL_REVISION) ||
+                !SetSecurityDescriptorDacl(&sd, TRUE, &acl, FALSE) ||
+                !SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, &sd)) return 110;
+        }
+        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        SHELLEXECUTEINFOW info = {sizeof(info)};
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = argv[5]; info.lpFile = argv[6]; info.lpParameters = argv[7]; info.nShow = SW_HIDE;
+        if (!ShellExecuteExW(&info) || !info.hProcess) return 106;
+        if (Record(argv[2])) return 107;
+        FILE* file = NULL;
+        if (_wfopen_s(&file, argv[2], L"at, ccs=UTF-8") || !file) return 108;
+        fwprintf(file, L"helper=%lu\n", GetProcessId(info.hProcess)); fclose(file);
+        DWORD waited = WaitForSingleObject(release, 60000);
+        CloseHandle(info.hProcess);
+        CloseHandle(release); CoUninitialize();
+        ExitProcess(waited == WAIT_OBJECT_0 ? wcstoul(argv[4], NULL, 0) : 109);
+    }
     if (argc == 4 && !wcscmp(argv[1], L"--audit-active")) return AuditActiveDiscovery(argv[2], argv[3]);
     if (argc == 3 && !wcscmp(argv[1], L"--com-benchmark")) return Benchmark(argv[2]);
     if (argc == 2 && !wcscmp(argv[1], L"--shared-tables")) return SharedTableProbe::Run();

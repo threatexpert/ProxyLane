@@ -24,6 +24,7 @@ public:
 	BOOL GetAppLauncherHostInfo(AppLauncherHostInfo* info);
 	BOOL LaunchAppFromShell(const AppLauncherRequest& request, AppLauncherResult& result);
 	BOOL ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response);
+	void OnShellHelperChild(const HookNewProcessInfo& child) override;
 	void OnProxyFailure(const LPPRCClient client, LPCWSTR processName,
 		LPCWSTR target, BOOL connectingProxy, DWORD error, LPCWSTR detail);
 

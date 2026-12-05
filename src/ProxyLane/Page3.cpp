@@ -1164,6 +1164,7 @@ BEGIN_MESSAGE_MAP(CPage3, CModernDialog)
 	ON_WM_SHOWWINDOW()
 	ON_WM_DESTROY()
 	ON_MESSAGE(WM_PROCESS_LIST_REQUEST, &CPage3::OnProcessListRequest)
+	ON_MESSAGE(WM_SHELL_HELPER_CHILD, &CPage3::OnShellHelperChildMessage)
 	ON_MESSAGE(ProcessListAccessibility::ChangedMessage, &CPage3::OnProcessAccessibilityChanged)
 	ON_MESSAGE(ProcessListAccessibility::RequestMessage, &CPage3::OnProcessAccessibilityRequest)
 	ON_WM_SIZE()
@@ -2620,6 +2621,11 @@ void CPage3::OnShowWindow(BOOL show, UINT status)
 
 void CPage3::OnDestroy()
 {
+	{
+		CSingleLock lock(&m_shellChildLock, TRUE);
+		m_shellChildStopped = true;
+		m_shellChildren.clear();
+	}
 	CancelProcessRefresh();
 	CModernDialog::OnDestroy();
 }
@@ -4244,6 +4250,31 @@ BOOL CPage3::LaunchAppFromShell(const AppLauncherRequest& request, AppLauncherRe
     }
     if(g_GlobalProxy) g_GlobalProxy->GetLogInstance()->LogText(message);
     return TRUE;
+}
+
+void CPage3::OnShellHelperChild(const HookNewProcessInfo& child)
+{
+    if (!BrowserLaunchWatch::Supported(child.szAppPath)) return;
+    CSingleLock lock(&m_shellChildLock, TRUE);
+    if (m_shellChildStopped) return;
+    m_shellChildren.push_back(child);
+    if (!::PostMessage(GetSafeHwnd(), WM_SHELL_HELPER_CHILD, 0, 0)) m_shellChildren.pop_back();
+}
+
+LRESULT CPage3::OnShellHelperChildMessage(WPARAM, LPARAM)
+{
+    std::vector<HookNewProcessInfo> children;
+    { CSingleLock lock(&m_shellChildLock, TRUE); children.swap(m_shellChildren); }
+    for (const auto& child : children) {
+        auto observation = CaptureBrowserCandidates(child.szAppPath, TRUE);
+        // The target was created suspended in another process. The UI may run
+        // after its release; retain only browser instances that predate it.
+        auto& candidates = observation.candidates;
+        candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+            [&](const BrowserLaunchWatch::Identity& id) { return id.time >= child.processCreateTime; }), candidates.end());
+        WatchBrowserLaunch(observation, child.dwProcessId, child.processCreateTime, GetTickCount());
+    }
+    return 0;
 }
 
 BOOL CPage3::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response)

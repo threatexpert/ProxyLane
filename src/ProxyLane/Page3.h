@@ -20,6 +20,7 @@ struct AutomationOptions;
 #define WM_WINDOW_FINDER_UPDATE   (WM_APP + 202)
 #define WM_WINDOW_FINDER_COMPLETE (WM_APP + 203)
 #define WM_PROCESS_LIST_REQUEST (WM_APP + 205)
+#define WM_SHELL_HELPER_CHILD (WM_APP + 206)
 
 #define WM_WINDOW_FINDER_CANCEL   (WM_APP + 204)
 
@@ -283,6 +284,8 @@ public:
 	BOOL GetAppLauncherHostInfo(AppLauncherHostInfo* info) override;
 	BOOL LaunchAppFromShell(const AppLauncherRequest& request, AppLauncherResult& result) override;
 	BOOL ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response) override;
+	void OnShellHelperChild(const HookNewProcessInfo& child) override;
+	afx_msg LRESULT OnShellHelperChildMessage(WPARAM, LPARAM);
 	AppLaunchResult LaunchInteractiveApplication(const InstalledApplications::Application& app,
 		AppLaunchElevationMode elevationMode = APP_LAUNCH_ELEVATION_AUTO,
 		const RecentApplications::Entry* saved = NULL);
@@ -291,6 +294,9 @@ public:
 	CString InjectionFailureMessage() const;
 private:
 	DWORD m_launchInjectionError = ERROR_SUCCESS;
+	CCriticalSection m_shellChildLock;
+	bool m_shellChildStopped = false;
+	std::vector<HookNewProcessInfo> m_shellChildren;
 public:
 	AppLaunchResult LaunchPackagedAppAndProxy(
 		LPCTSTR fileName,

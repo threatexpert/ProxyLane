@@ -137,6 +137,7 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="AutomationProcessWait.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="ShellHelperLifetime.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Base64.h">
       <Filter>头文件</Filter>
     </ClInclude>
