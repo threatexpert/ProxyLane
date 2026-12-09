@@ -146,6 +146,7 @@ private:
 	BOOL m_profileDirty;
 	BOOL m_loadingProfile;
 	CString m_loadedProfileName;
+	CString m_unsupportedProfileType;
 	CString m_draftProfileName;
 	// Fresh settings file: guide the user until a profile is saved or enabled.
 	BOOL m_firstRunGuide = FALSE;

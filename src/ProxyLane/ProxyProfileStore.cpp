@@ -46,7 +46,7 @@ CString CProxyProfileStore::DecodeFilter(const CString& packed)
 	return value;
 }
 
-BOOL CProxyProfileStore::Load(CfgProxyItem& item) const
+BOOL CProxyProfileStore::Load(CfgProxyItem& item, LoadMode mode) const
 {
 	if (!ProfileIniSection::IsValidName(item.strName)) return FALSE;
 	const CString section = ProfileIniSection::FromName(item.strName);
@@ -146,6 +146,10 @@ BOOL CProxyProfileStore::Load(CfgProxyItem& item) const
 	if (proxyType.CompareNoCase(_T("NOPROXY")) == 0)
 		return TRUE; // Direct profiles have no upstream proxy endpoint.
 	const BOOL supportedType = item.pi.GetProxyType() != PROXYTYPE_NOPROXY;
+	// Retired protocols may have no Host/Port. Keep their saved settings
+	// accessible in the editor without accepting them as proxy endpoints.
+	if (!supportedType && !proxyType.IsEmpty() && mode == LoadMode::IncludeUnsupported)
+		return TRUE;
 
 	return supportedType
 		&& item.pi.nProxyPort != 0
@@ -164,7 +168,7 @@ int CProxyProfileStore::LoadAll(std::list<CfgProxyItem>& items, CString& lastSel
 	{
 		CfgProxyItem item;
 		item.strName = name;
-		if (Load(item))
+		if (Load(item, LoadMode::IncludeUnsupported))
 			items.push_back(item);
 	}
 
@@ -370,7 +374,7 @@ BOOL CProxyProfileStore::ResolveChain(const std::vector<CString>& hops, ProxyCha
 		}
 		CfgProxyItem item;
 		item.strName = hops[i];
-		if (!Load(item))
+		if (!Load(item, LoadMode::IncludeUnsupported))
 		{
 			errorKey = _T("profile.chain_missing");
 			return FALSE;

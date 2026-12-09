@@ -43,7 +43,8 @@ class CProxyProfileStore
 public:
 	explicit CProxyProfileStore(CIniFile& ini);
 
-	BOOL Load(CfgProxyItem& item) const;
+	enum class LoadMode { SupportedOnly, IncludeUnsupported };
+	BOOL Load(CfgProxyItem& item, LoadMode mode = LoadMode::SupportedOnly) const;
 	int LoadAll(std::list<CfgProxyItem>& items, CString& lastSelectedName) const;
 	BOOL ListNames(std::vector<CString>& names) const;
 	BOOL Save(CfgProxyItem& item);

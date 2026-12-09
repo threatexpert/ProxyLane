@@ -966,7 +966,12 @@ BOOL CPage1::GetSettings(OUT LPProxyInfo lpPI)
 	const int typeIndex = m_cbProxyType.GetCurSel();
 	if (typeIndex == CB_ERR)
 	{
-		m_settingsValidationKey = L"profile.unsupported_type";
+		if (m_unsupportedProfileType.IsEmpty())
+			m_settingsValidationKey = L"profile.unsupported_type";
+		else {
+			m_settingsValidationKey = L"profile.unsupported_saved_type";
+			m_settingsValidationName = m_unsupportedProfileType;
+		}
 		return FALSE;
 	}
 	m_cbProxyType.GetLBText(typeIndex, szType);
@@ -1142,7 +1147,7 @@ BOOL CPage1::LoadProfileByName(LPCTSTR profileName)
 
 	CfgProxyItem item;
 	m_cfgls.GetLBText(index, item.strName);
-	if (!m_profileStore.Load(item))
+	if (!m_profileStore.Load(item, CProxyProfileStore::LoadMode::IncludeUnsupported))
 		return FALSE;
 
 	m_cfgls.SetCurSel(index);
@@ -1249,6 +1254,8 @@ void CPage1::UpdateTransportEnable()
 	const CString group = Localization::Get(m_chainMode ? L"page1.chain_group" :
 		direct ? L"page1.direct_group" : L"page1.proxy_group");
 	const CString hint = m_chainMode ? Localization::Get(L"page1.chain_hint") :
+		typeIndex == CB_ERR && !m_unsupportedProfileType.IsEmpty() ?
+			Localization::Format(L"profile.unsupported_saved_type", m_unsupportedProfileType.GetString()) :
 		typeIndex == CB_ERR ? Localization::Get(L"profile.unsupported_type") :
 		direct ? Localization::Get(L"page1.direct_hint") :
         ssh ? Localization::Get(L"page1.ssh_hint") :
@@ -2484,6 +2491,7 @@ void CPage1::OnCfgoptDelete()
 void CPage1::UILoadCfg( CfgProxyItem *item )
 {
 	m_loadingProfile = TRUE;
+	m_unsupportedProfileType.Empty();
 	m_editFakeIp.SetWindowText(item ? (LPCWSTR)item->strFakeIpRange : L"");
 	m_chainMode = item ? item->bChain : FALSE;
     m_sshAuth.Load(item ? &item->pi : NULL);
@@ -2533,7 +2541,9 @@ void CPage1::UILoadCfg( CfgProxyItem *item )
 		// Retain unsupported legacy profiles for editing, but do not leave the
 		// previous selection active (which would silently change their protocol).
 		if (szType.CompareNoCase(L"HTTP10") == 0 || szType.CompareNoCase(L"HTTP11") == 0) szType = L"HTTP";
-		m_cbProxyType.SetCurSel(m_cbProxyType.FindStringExact(-1, szType));
+		const int typeIndex = m_cbProxyType.FindStringExact(-1, szType);
+		m_cbProxyType.SetCurSel(typeIndex);
+		if (typeIndex == CB_ERR) m_unsupportedProfileType = szType;
 		m_edit_HostName.SetWindowText(szHost);
 		m_edit_Port.SetWindowText(szPort);
 		m_edit_User.SetWindowText(szUser);
@@ -2764,7 +2774,7 @@ void CPage1::SelectProfileFromDisk(const CString& name)
 	CfgProxyItem item;
 	item.strName = name;
 	CString previousDraftName = m_draftProfileName;
-	if (!m_profileStore.Load(item))
+	if (!m_profileStore.Load(item, CProxyProfileStore::LoadMode::IncludeUnsupported))
 	{
 		RestoreProfileSelection();
 		RefreshProfileNames();
@@ -2780,7 +2790,7 @@ void CPage1::SelectProfileFromDisk(const CString& name)
 	}
 
 	// The prompt may have saved a profile, or another instance may have changed it.
-	if (m_profileStore.Load(item))
+	if (m_profileStore.Load(item, CProxyProfileStore::LoadMode::IncludeUnsupported))
 	{
 		m_loadingProfile = TRUE;
 		m_cfgls.SetCurSel(m_cfgls.FindStringExact(-1, item.strName));
@@ -2958,6 +2968,8 @@ void CPage1::UpdateProfileTag()
 		if (tag.CompareNoCase(L"NOPROXY") == 0)
 			tag = Localization::Get(L"profile.tag_direct");
 	}
+	else
+		tag = m_unsupportedProfileType;
 	m_cfgls.SetFieldTag(tag, m_chainMode);
 }
 
@@ -3118,7 +3130,7 @@ CChainRouteView::Node CPage1::ChainNode(int index) const
     CChainRouteView::Node node;
     node.name = m_chainHops[index];
     CfgProxyItem item; item.strName = node.name;
-    if (!m_profileStore.Load(item)) node.host = Localization::Get(L"page1.chain_hop_missing");
+    if (!m_profileStore.Load(item, CProxyProfileStore::LoadMode::IncludeUnsupported)) node.host = Localization::Get(L"page1.chain_hop_missing");
     else if (!CProxyProfileStore::IsChainHop(item)) node.host = Localization::Get(L"page1.chain_hop_invalid");
     else {
         node.protocol = (CString)item.pi.strProxyType;
