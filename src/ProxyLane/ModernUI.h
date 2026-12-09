@@ -291,6 +291,19 @@ protected:
 	DECLARE_MESSAGE_MAP()
 };
 
+class CSoftCueEdit : public CSoftEdit
+{
+public:
+	void SetEmptyHint(LPCTSTR text);
+
+protected:
+	CString m_fallbackHint;
+	void PaintEmptyHint(CDC& dc);
+	virtual LRESULT WindowProc(UINT message, WPARAM wParam, LPARAM lParam);
+	afx_msg BOOL OnChange();
+	DECLARE_MESSAGE_MAP()
+};
+
 // Combo box drawn with the same rounded field look as CSoftEdit. The drop-down
 // list itself stays native; only the closed field and its arrow are painted.
 class CSoftCombo : public CComboBox

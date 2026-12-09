@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "ProxyLane.h"
 #include "ModernUI.h"
+#include "../ProxyLaneHook/PlatformSupport.h"
 #include "resource.h"
 #include "Localization.h"
 #include <gdiplus.h>
@@ -1886,6 +1887,62 @@ LRESULT CSoftEdit::OnNcHitTest(CPoint point)
 	// The padding is part of the field: clicking it must focus and place the caret.
 	const LRESULT hit = CEdit::OnNcHitTest(point);
 	return (hit == HTVSCROLL || hit == HTHSCROLL) ? hit : HTCLIENT;
+}
+
+BEGIN_MESSAGE_MAP(CSoftCueEdit, CSoftEdit)
+	ON_CONTROL_REFLECT_EX(EN_CHANGE, &CSoftCueEdit::OnChange)
+END_MESSAGE_MAP()
+
+void CSoftCueEdit::SetEmptyHint(LPCTSTR text)
+{
+	// XP edit controls cannot reliably paint a native cue, even with a v6 manifest.
+	m_fallbackHint.Empty();
+	if (ProxyIsLegacyWindows() || !SendMessage(EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(text)))
+		m_fallbackHint = text;
+	Invalidate(FALSE);
+}
+
+BOOL CSoftCueEdit::OnChange()
+{
+	// Native edits may repaint only the changed characters. Clear the entire hint.
+	if (!m_fallbackHint.IsEmpty())
+		Invalidate(FALSE);
+	return FALSE; // Let the dialog handle its normal EN_CHANGE notification.
+}
+
+LRESULT CSoftCueEdit::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if ((message == WM_PAINT || message == WM_PRINTCLIENT) &&
+		!m_fallbackHint.IsEmpty() && GetWindowTextLength() == 0)
+	{
+		if (wParam)
+			PaintEmptyHint(*CDC::FromHandle(reinterpret_cast<HDC>(wParam)));
+		else if (message == WM_PAINT)
+		{
+			CPaintDC dc(this);
+			PaintEmptyHint(dc);
+		}
+		return 0;
+	}
+	return CSoftEdit::WindowProc(message, wParam, lParam);
+}
+
+void CSoftCueEdit::PaintEmptyHint(CDC& dc)
+{
+	CRect bounds;
+	GetClientRect(&bounds);
+	const BOOL enabled = IsWindowEnabled();
+	dc.FillSolidRect(bounds, enabled ? RGB(255, 255, 255) : UiTheme::Surface());
+	const DWORD margins = GetMargins();
+	bounds.left += LOWORD(margins);
+	bounds.right -= HIWORD(margins);
+	const int saved = dc.SaveDC();
+	CFont* font = GetFont();
+	if (font) dc.SelectObject(font);
+	dc.SetBkMode(TRANSPARENT);
+	dc.SetTextColor(enabled ? UiTheme::TextSecondary() : RGB(160, 166, 177));
+	dc.DrawText(m_fallbackHint, bounds, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+	dc.RestoreDC(saved);
 }
 
 LRESULT CCardFrame::OnNcHitTest(CPoint)

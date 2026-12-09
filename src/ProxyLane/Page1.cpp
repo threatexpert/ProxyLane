@@ -250,7 +250,7 @@ BOOL CPage1::OnInitDialog()
     m_btnDohPreset.SetBackdropColor(RGB(255, 255, 255));
 	m_btnFakeIp.SetVisualStyle(CModernButton::STYLE_GHOST);
 	m_btnFakeIp.SetBackdropColor(RGB(255, 255, 255));
-	m_editFakeIp.SendMessage(EM_SETCUEBANNER, TRUE, (LPARAM)FakeIp::DefaultText);
+	m_editFakeIp.SetEmptyHint(FakeIp::DefaultText);
     m_editDohUrl.SendMessage(EM_SETCUEBANNER, TRUE, (LPARAM)L"https://dns.google/dns-query");
     m_editDohBootstrap.SendMessage(EM_SETCUEBANNER, TRUE,
         (LPARAM)(LPCWSTR)Localization::Get(L"page1.doh_bootstrap"));

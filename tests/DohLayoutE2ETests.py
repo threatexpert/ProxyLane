@@ -16,6 +16,7 @@ import time
 import uuid
 
 from MonitorLayoutE2ETests import u, k, CALLBACK, send, rect, screenshot
+from PIL import Image
 
 
 def main():
@@ -131,6 +132,29 @@ def main():
             for char in value or '\b':
                 send(edit, 0x102, ord(char), 1)  # WM_CHAR exercises editable control.
             assert control_text('IDC_EDIT_FAKEIP') == value
+
+        def fake_ip_text_width(state):
+            edit = control('IDC_EDIT_FAKEIP')
+            path = work / ('fakeip-' + state + '.png')
+            screenshot(edit, path)
+            left, top, _, _ = rect(edit, edit)
+            client = w.RECT()
+            assert u.GetClientRect(edit, c.byref(client))
+            with Image.open(path) as image:
+                area = image.crop((-left, -top, client.right - left, client.bottom - top))
+                ink = area.convert('L').point(lambda gray: 255 if gray < 210 else 0).getbbox()
+            return ink[2] - ink[0] if ink else 0
+
+        # A profile change or keystroke can return before the edit has repainted.
+        hint_width = wait(lambda: fake_ip_text_width('empty'))
+        type_fake_ip('198.18.0.0/16')
+        typed_width = wait(lambda: fake_ip_text_width('default-typed'))
+        assert typed_width > 30 * scale and abs(hint_width - typed_width) <= 4 * scale, (
+            'Empty FakeIP field must show the default CIDR', hint_width, typed_width)
+        type_fake_ip('1')
+        wait(lambda: 0 < fake_ip_text_width('one-digit') < typed_width / 2)
+        type_fake_ip('')
+        wait(lambda: fake_ip_text_width('cleared') == hint_width)
 
         custom = '198.19.7.128/28'
         type_fake_ip(custom)

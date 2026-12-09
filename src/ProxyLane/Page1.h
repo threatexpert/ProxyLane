@@ -242,7 +242,7 @@ public:
     CModernButton m_btnDohPreset;
     CSoftEdit m_editDohUrl, m_editDohBootstrap;
 	CModernButton m_btnFakeIp;
-	CSoftEdit m_editFakeIp;
+	CSoftCueEdit m_editFakeIp;
     BOOL ApplyDohSettings(ProxyInfo& proxy);
 	CToggleButton m_btnRedirectPrivateDNS;
 	CSoftEdit   m_editRedirectDNS;
