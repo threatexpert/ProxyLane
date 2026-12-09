@@ -550,6 +550,7 @@
     <ClInclude Include="StdAfx.h" />
     <ClInclude Include="TrafficStatistics.h" />
     <ClInclude Include="structinfo.h" />
+    <ClInclude Include="FakeIpPool.h" />
     <ClInclude Include="TcpProxyTask.h" />
     <ClInclude Include="TimeoutMonitor.h" />
     <ClInclude Include="TimerQueue.h" />

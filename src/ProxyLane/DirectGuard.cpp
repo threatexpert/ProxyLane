@@ -19,11 +19,6 @@ void EnsureClient()
     if (!client) client.reset(new Guard::GroupClient(Guard::Parent(ConfigStorage::Path().GetString())));
     client->SetRunning(proxyRunning);
 }
-CString OtherConfigPath()
-{
-    const CString portable = ConfigStorage::PortablePath();
-    return portable.CompareNoCase(ConfigStorage::Path()) == 0 ? ConfigStorage::UserPath() : portable;
-}
 void Error(HWND owner, const CString &reason)
 {
     ::MessageBox(owner, reason, Localization::Get(L"guard.title"), MB_ICONWARNING);
@@ -54,12 +49,12 @@ bool DirectGuard::Dispatch(LPCWSTR commandLine, int &exitCode)
         LocalFree(args);
         return false;
     }
-    bool valid = count == 7 && args[5][0] && !Guard::Parent(args[5]).empty() && (!wcscmp(args[2], L"edit") || !wcscmp(args[2], L"watch")) && args[3][0] &&
+    bool valid = count == 6 && args[5][0] && !Guard::Parent(args[5]).empty() && (!wcscmp(args[2], L"edit") || !wcscmp(args[2], L"watch")) && args[3][0] &&
                  wcsspn(args[3], L"0123456789") == wcslen(args[3]) &&
                  (!wcscmp(args[4], L"zh-CN") || !wcscmp(args[4], L"en-US"));
     exitCode = !Supported() ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
     if (valid && Supported())
-        exitCode = Guard::Session(args[2], wcstoul(args[3], nullptr, 10), !wcscmp(args[4], L"zh-CN"), Guard::Parent(args[5]), Guard::Parent(args[6]));
+        exitCode = Guard::Session(args[2], wcstoul(args[3], nullptr, 10), !wcscmp(args[4], L"zh-CN"), Guard::Parent(args[5]));
     LocalFree(args);
     return true;
 }
@@ -98,20 +93,7 @@ DirectGuard::Status DirectGuard::Read()
         const Guard::Text root = Guard::Parent(ConfigStorage::Path().GetString());
         if (root.empty()) return status;
         const auto stamp = Guard::FileStamp(Guard::Join(root, Guard::configFilename));
-        if (!stamp)
-        {
-            // Read old settings only until the first elevated session imports them.
-            const auto other = Guard::Parent(OtherConfigPath().GetString());
-            if (!other.empty() && Guard::FileStamp(Guard::Join(other, Guard::configFilename))) return status;
-            auto legacy = Guard::LegacyStore();
-            if (!legacy) return status;
-            const auto config = Guard::LegacyConfig(legacy);
-            status.configured = !config.rules.empty();
-            status.enabled = config.watch;
-            legacy.QueryDWORDValue(L"Active", status.active);
-            legacy.QueryDWORDValue(L"Failed", status.failed);
-            return status;
-        }
+        if (!stamp) return status;
         static Guard::Text lastRoot;
         static ULONGLONG lastStamp = 0;
         static bool watching = false, configured = false;
@@ -153,8 +135,8 @@ void DirectGuard::Open(HWND owner, bool startup)
             const CString program = LaunchShortcut::ExecutablePath();
             const CString folder = ConfigStorage::Directory(program);
             CString args;
-            args.Format(L"--direct-guard watch %lu %s \"%s\" \"%s\"", GetCurrentProcessId(),
-                        (LPCTSTR)Localization::CurrentLanguage(), (LPCTSTR)ConfigStorage::Path(), (LPCTSTR)OtherConfigPath());
+            args.Format(L"--direct-guard watch %lu %s \"%s\"", GetCurrentProcessId(),
+                        (LPCTSTR)Localization::CurrentLanguage(), (LPCTSTR)ConfigStorage::Path());
             SHELLEXECUTEINFO shell = {sizeof(shell)};
             shell.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
             shell.hwnd = owner;

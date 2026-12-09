@@ -11,6 +11,7 @@
 #include "ProxyLog.h"
 #include "ProxySettings.h"
 #include "DnsRedirectPolicy.h"
+#include "DohPolicy.h"
 #include <psapi.h>
 
 #pragma comment(lib, "psapi.lib")
@@ -230,6 +231,11 @@ void CPRCTcpServer::OnAccept(int nErrorCode)
 	}
 
 	DnsRedirectPolicy::Apply(PRCC, psi, pisetting);
+	if (DohPolicy::RejectUnroutedFakeIpDns(PRCC, pisetting))
+	{
+		closesocket(sClient);
+		return;
+	}
 
 	// A direct (bypassed) connection never uses a chain. A single upstream
 	// costs one call that returns 0 and allocates nothing; a chain is copied

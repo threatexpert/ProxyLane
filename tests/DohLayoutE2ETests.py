@@ -33,6 +33,7 @@ def main():
     config = (root / 'examples/ProxyLane.ini').read_text()
     config = config.replace('[options]', '[options]\nlanguage=' + args.language)
     config = config.replace('DecryptHTTPS=1', 'DecryptHTTPS=0').replace('DecryptQUIC=1', 'DecryptQUIC=0')
+    config += '\n[proxy_FakeIpLegacy]\nType=SOCKS5\nHost=127.0.0.1\nPort=1080\ndnsOpt=1\nFakeIPRange=127.255.0.0/16\n'
     (work / 'portable.flag').touch()
     (work / 'ProxyLane.ini').write_text(config)
     header = (root / 'src/ProxyLane/resource.h').read_text()
@@ -40,6 +41,7 @@ def main():
         r'^#define\s+(IDC_\w+)\s+(0x[0-9a-fA-F]+|\d+)\s*$', header, re.M)}
     u.GetParent.argtypes = [w.HWND]; u.GetParent.restype = w.HWND
     u.GetDlgCtrlID.argtypes = [w.HWND]; u.GetDlgCtrlID.restype = c.c_int
+    u.IsWindowEnabled.argtypes = [w.HWND]; u.IsWindowEnabled.restype = w.BOOL
     k.GetModuleHandleW.argtypes = [w.LPCWSTR]; k.GetModuleHandleW.restype = w.HMODULE
     module = k.GetModuleHandleW('ProxyLaneHook64.dll')
     if module:
@@ -104,9 +106,73 @@ def main():
         def click(name):
             send(control(name), 0xF5)  # BM_CLICK, including reflected custom-radio handling.
 
+        def control_text(name):
+            value = c.create_unicode_buffer(1024)
+            send(control(name), 0xD, len(value), c.addressof(value))
+            return value.value
+
+        def select_profile(name):
+            combo = control('IDC_COMBO_CFGS')
+            value = c.create_unicode_buffer(name)
+            index = send(combo, 0x158, -1, c.addressof(value))
+            assert index >= 0, name
+            send(combo, 0x14E, index)
+            send(page, 0x111, ids['IDC_COMBO_CFGS'] | (1 << 16), combo)
+
+        assert control_text('IDC_EDIT_FAKEIP') == ''
+        select_profile('FakeIpLegacy')
+        assert control_text('IDC_EDIT_FAKEIP') == '127.255.0.0/16'
+        select_profile('Test')
+        assert control_text('IDC_EDIT_FAKEIP') == ''
+
+        def type_fake_ip(value):
+            edit = control('IDC_EDIT_FAKEIP')
+            send(edit, 0xB1, 0, -1)  # EM_SETSEL
+            for char in value or '\b':
+                send(edit, 0x102, ord(char), 1)  # WM_CHAR exercises editable control.
+            assert control_text('IDC_EDIT_FAKEIP') == value
+
+        custom = '198.19.7.128/28'
+        type_fake_ip(custom)
+        assert u.IsWindowEnabled(control('IDC_BUTTON_SAVE_PROFILE'))
+        click('IDC_BUTTON_SAVE_PROFILE')
+        select_profile('FakeIpLegacy')
+        select_profile('Test')
+        assert control_text('IDC_EDIT_FAKEIP') == custom
+        config_path = work / 'ProxyLane.ini'
+        saved = config_path.read_bytes()
+        type_fake_ip('198.19.7.128/29')  # The first allocation would fall outside this pool.
+        save_id = ids['IDC_BUTTON_SAVE_PROFILE']
+        assert u.PostMessageW(page, 0x111, save_id, control('IDC_BUTTON_SAVE_PROFILE'))
+        catalog = json.loads((root / 'src/ProxyLane/locales' / (args.language + '.json')).read_text(encoding='utf-8-sig'))
+
+        def validation_dialog():
+            found = []
+            @CALLBACK
+            def collect(hwnd, _):
+                pid = w.DWORD(); u.GetWindowThreadProcessId(hwnd, c.byref(pid))
+                if pid.value == process.pid and u.IsWindowVisible(hwnd):
+                    title = c.create_unicode_buffer(128)
+                    u.GetWindowTextW(hwnd, title, len(title))
+                    if title.value == catalog['status.invalid_config']:
+                        found.append(hwnd)
+                return True
+            u.EnumWindows(collect, 0)
+            return found[0] if found else None
+
+        warning = wait(validation_dialog)
+        assert u.PostMessageW(warning, 0x10, 0, 0)  # WM_CLOSE
+        wait(lambda: not u.IsWindow(warning))
+        assert config_path.read_bytes() == saved, 'Invalid FakeIP range was written to the profile'
+        type_fake_ip('')
+        click('IDC_BUTTON_SAVE_PROFILE')
+        select_profile('FakeIpLegacy')
+        select_profile('Test')
+        assert control_text('IDC_EDIT_FAKEIP') == ''
+
         radios = ['IDC_RADIO_DNSLOCAL', 'IDC_RADIO_DNSREMOTE', 'IDC_RADIO_DNSDOH']
-        fields = ['IDC_STATIC_DOH_URL', 'IDC_EDIT_DOH_URL', 'IDC_STATIC_DOH_BOOTSTRAP',
-                  'IDC_EDIT_DOH_BOOTSTRAP']
+        fake_ip = ['IDC_BUTTON_FAKEIP', 'IDC_EDIT_FAKEIP']
+        fields = ['IDC_STATIC_DOH_URL', 'IDC_EDIT_DOH_URL', 'IDC_EDIT_DOH_BOOTSTRAP']
         legacy = ['IDC_CHECK_REDIRECT_PRIVATE_DNS', 'IDC_EDIT_REDIRECT_DNS']
         records = []
         assert not u.GetDlgItem(page, 0x2425), 'Removed DoH explanation is still present'
@@ -123,9 +189,14 @@ def main():
                 assert bool(u.IsWindowVisible(control(name))) == doh, ('DoH visibility', name, mode)
             for name in legacy:
                 assert bool(u.IsWindowVisible(control(name))) != doh, ('Legacy visibility', name, mode)
+            for name in fake_ip:
+                assert u.IsWindowVisible(control(name)), ('FakeIP visibility', name, mode)
+                assert bool(u.IsWindowEnabled(control(name))) == (mode != radios[0]), ('FakeIP enabled', name, mode)
             visible = ['IDC_CHECK_HOOKTCP', 'IDC_CHECK_HOOK_UDP', 'IDC_CHECK_HOOKCHILDPROCESS',
-                       'IDC_CHECK_BLOCKUDP', 'IDC_CHECK_BLOCK_IPV6', 'IDC_STATIC_DNS_LABEL'] + radios + (fields if doh else legacy)
+                       'IDC_CHECK_BLOCKUDP', 'IDC_CHECK_BLOCK_IPV6', 'IDC_STATIC_DNS_LABEL'] + radios + fake_ip + (fields if doh else legacy)
             bounds = {name: rect(control(name), page) for name in visible}
+            button, box = (bounds[name] for name in fake_ip)
+            assert button[1] == box[1] and button[2] < box[0], 'FakeIP button and range must share a row'
             for i, first in enumerate(visible):
                 a = bounds[first]
                 assert a[2] > a[0] and a[3] > a[1], (first, a)
@@ -138,10 +209,9 @@ def main():
                     assert bounds[first][2] <= bounds[second][0]
                 left, right = bounds['IDC_EDIT_DOH_URL'], bounds['IDC_EDIT_DOH_BOOTSTRAP']
                 assert left[1] == right[1] and left[3] == right[3] and left[2] < right[0], 'DoH fields must be side by side'
-                for label, edit in [('IDC_STATIC_DOH_URL', 'IDC_EDIT_DOH_URL'),
-                                    ('IDC_STATIC_DOH_BOOTSTRAP', 'IDC_EDIT_DOH_BOOTSTRAP')]:
-                    assert bounds[radios[2]][3] <= bounds[label][1]
-                    assert bounds[label][3] <= bounds[edit][1]
+                preset = bounds['IDC_STATIC_DOH_URL']
+                assert bounds[radios[2]][3] <= preset[1]
+                assert preset[1] == left[1] and preset[2] < left[0], 'DoH preset must align with URL'
             records.append({'mode': mode, 'rectangles': bounds})
 
         scale = u.GetDpiForWindow(page) / 96
@@ -153,7 +223,7 @@ def main():
                 if mode == radios[2]:
                     viewport = w.RECT()
                     assert u.GetClientRect(page, c.byref(viewport))
-                    for name in [radios[2]] + fields:
+                    for name in [radios[2]] + fields + fake_ip:
                         bounds = rect(control(name), page)
                         assert 0 <= bounds[0] < bounds[2] <= viewport.right, ('DoH clipped horizontally', name, bounds)
                         assert 0 <= bounds[1] < bounds[3] <= viewport.bottom, ('DoH not automatically revealed', name, bounds, viewport.bottom)
@@ -161,7 +231,7 @@ def main():
             time.sleep(.2)
             screenshot(main_window, work / f'doh-{width}-{height}.png')
             click('IDC_RADIO_TAB_CHILD')
-            for name in radios + fields + legacy:
+            for name in radios + fields + legacy + fake_ip:
                 assert not u.IsWindowVisible(control(name)), ('Hidden tab leaked a control', name)
             click('IDC_RADIO_TAB_BASIC'); validate(radios[2])
 

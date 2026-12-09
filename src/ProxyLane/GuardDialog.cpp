@@ -1312,7 +1312,7 @@ void ShowManager(HANDLE owner, const Text &root, Worker &worker, HANDLE show, HA
 {
     Manager(owner, root, worker, show, profile).DoModal();
 }
-void ServeGroup(const Group &group, const Text &root, OpenPolicy open, const std::function<void()> &initialize)
+void ServeGroup(const Group &group, const Text &root, OpenPolicy open)
 {
     CHandle lifetime(group.Mutex(L"Backend", true)), ready(group.Event(L"Ready", true, true));
     HANDLE election[] = {lifetime, ready};
@@ -1338,7 +1338,7 @@ void ServeGroup(const Group &group, const Text &root, OpenPolicy open, const std
     CWnd marker;
     if (!marker.CreateEx(0, markerClass.c_str(), L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr))
         Win(GetLastError());
-    initialize();
+    InitializeStore(root);
     bool running = group.Present(L"Profiles");
     if (running) SetEvent(profile);
     Worker worker(root, profile, open, monitoring);
@@ -1406,7 +1406,7 @@ void ServeGroup(const Group &group, const Text &root, OpenPolicy open, const std
         ShowManager(done, root, worker, show, profile);
     }
 }
-int Session(const Text &mode, DWORD pid, bool zh, const Text &root, const Text &other)
+int Session(const Text &mode, DWORD pid, bool zh, const Text &root)
 {
     chinese = zh;
     Localization::Initialize(zh ? L"zh-CN" : L"en-US");
@@ -1435,13 +1435,7 @@ int Session(const Text &mode, DWORD pid, bool zh, const Text &root, const Text &
             CHandle show(group.Event(L"Show", false));
             SetEvent(show);
         }
-        ServeGroup(group, root, {}, [&] {
-            if (!FileStamp(Join(root, configFilename)))
-            {
-                auto legacy = LegacyStore();
-                InitializeStore(root, legacy, other);
-            }
-        });
+        ServeGroup(group, root, {});
         return 0;
     }
     catch (const Error &e)

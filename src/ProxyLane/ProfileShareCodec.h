@@ -7,6 +7,7 @@
 #include <vector>
 #include <utility>
 #include "SshPrivateKey.h"
+#include "../ProxyLaneHook/FakeIpPool.h"
 
 // Portable wire format, independent of MFC, the INI file and running proxies.
 namespace ProfileShare
@@ -46,6 +47,7 @@ inline const std::set<std::string>& KnownFields()
     static const std::set<std::string> fields = [] {
         auto result = LegacyFields();
         result.insert("doh_url"); result.insert("doh_bootstrap");
+        result.insert("fake_ip_range");
         result.insert("block_ping");
         return result;
     }();
@@ -81,7 +83,8 @@ inline void CheckFields(const Json& value, const std::set<std::string>& allowed)
 
 inline const std::set<std::string>& SupportedFeatures()
 {
-    static const std::set<std::string> features = {"dns.doh.v1", "dns.doh.v2", "ssh.private-key.v1", "icmp.block-ping.v1"};
+    static const std::set<std::string> features = {"dns.doh.v1", "dns.doh.v2", "dns.fake-ip-range.v1", "dns.fake-ip-range.v2",
+        "ssh.private-key.v1", "icmp.block-ping.v1"};
     return features;
 }
 
@@ -92,6 +95,11 @@ inline std::set<std::string> RequiredFeatures(const Json& value)
     std::set<std::string> result;
     if (value["dns_mode"] == 2 || value.contains("doh_url") || value.contains("doh_bootstrap"))
         result.insert("dns.doh.v2");
+    if (value.contains("fake_ip_range")) {
+        const auto& range = value["fake_ip_range"];
+        result.insert(range == "198.18.0.0/16" || range == "127.255.0.0/16" ?
+            "dns.fake-ip-range.v1" : "dns.fake-ip-range.v2");
+    }
     if (UsesPrivateKey(value)) result.insert("ssh.private-key.v1");
     if (value.contains("block_ping")) result.insert("icmp.block-ping.v1");
     return result;
@@ -175,6 +183,12 @@ inline void Validate(const Json& value)
         throw Error("share.invalid_fields");
     if (value["dns_mode"] == 2 || value.contains("doh_url") || value.contains("doh_bootstrap")) {
         String(value, "doh_url", 1023); String(value, "doh_bootstrap", 511);
+    }
+    if (value.contains("fake_ip_range")) {
+        const std::string range = String(value, "fake_ip_range", 18);
+        FakeIp::IPv4Pool pool;
+        if (range.empty() || !FakeIp::Parse(range.c_str(), pool))
+            throw Error("profile.invalid_fake_ip");
     }
     const char* modes[] = {"child_mode", "target_mode"};
     for (const char* key : modes)

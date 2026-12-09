@@ -70,8 +70,7 @@ void ValidateResolver(const Json& value)
     CString resolver = Wide(value.at("redirect_dns").get<std::string>());
     resolver.Trim();
     _SockAddr address;
-    address.Clear();
-    if (!address.SetIP(CStringA(resolver)) || !DnsRedirectPolicy::IsValidPublicResolver(address))
+    if (!DnsRedirectPolicy::SetPublicResolver(address, CStringA(resolver)))
         throw ProfileShare::Error("profile.invalid_redirect_dns");
 }
 
@@ -283,6 +282,8 @@ void CPage1::OnCopyProfile()
             value[field.key] = lines;
         }
         value["dns_mode"] = m_btnDNSDoh.GetCheck() == BST_CHECKED ? 2 : m_btnDNSLocal.GetCheck() == BST_CHECKED ? 0 : 1;
+        const CString fakeIp = GetFakeIpRange();
+        if (!fakeIp.IsEmpty()) value["fake_ip_range"] = Utf8(fakeIp);
         CString url, ips; m_editDohUrl.GetWindowText(url); m_editDohBootstrap.GetWindowText(ips);
         url.Trim(); ips.Trim();
         ProfileShare::StoreDohPreferences(value, Utf8(url), Utf8(ips));
@@ -386,6 +387,7 @@ void CPage1::OnPasteProfile()
         const bool proxy = value.at("target_mode") == 1;
         m_btnDNSLocal.SetCheck(value.at("dns_mode") == 0); m_btnDNSRemote.SetCheck(remote);
         m_btnDNSDoh.SetCheck(value.at("dns_mode") == 2);
+        m_editFakeIp.SetWindowText(Wide(value.value("fake_ip_range", std::string())));
         m_editDohUrl.SetWindowText(Wide(value.value("doh_url", std::string(ProfileShare::LegacyDohUrl))));
         m_editDohBootstrap.SetWindowText(Wide(value.value("doh_bootstrap", std::string(ProfileShare::LegacyDohBootstrap))));
         m_radioChildFilterExclude.SetCheck(!include); m_radioChildFilterInclude.SetCheck(include);

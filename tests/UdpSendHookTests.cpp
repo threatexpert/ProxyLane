@@ -3,14 +3,30 @@
 #define PL_DNS_RELAY_HELPERS_ONLY
 #include "DnsDohRelayHost.cpp"
 #undef PL_DNS_RELAY_HELPERS_ONLY
+#include "../src/ProxyLaneHook/DnsRedirectPolicy.h"
 
 class SendSettings : public Settings {
 public:
     std::string mode;
+    bool LoopbackPool() const { return mode.find("legacy") != std::string::npos || mode == "fakeip-disabled"; }
+    bool CustomPool() const { return mode == "fakeip-custom" || mode == "doh-fakeip-custom"; }
+    FakeIp::IPv4Pool Pool() const {
+        if (CustomPool()) return {0x7ffe0c10, 15};  // 127.254.12.16/28
+        return LoopbackPool() ? FakeIp::LoopbackPool : FakeIp::DefaultPool;
+    }
     BOOL GetProxySettings(LPProxySettingsInfo p) override {
         ZeroMemory(p, sizeof(*p));
-        p->bHookUDP = mode != "doh-local";
-        p->nDNSOption = mode.find("doh") == 0 ? PSI_DNSOPT_DOH : PSI_DNSOPT_REMOTE;
+        const bool doh = mode.find("doh") == 0;
+        p->bHookUDP = !doh && mode != "fakeip-disabled";
+        p->bHookTCP = mode.find("fakeip") == 0 && mode != "fakeip-disabled";
+        p->nDNSOption = doh ? PSI_DNSOPT_DOH : PSI_DNSOPT_REMOTE;
+        p->bLoopbackFakeIP = LoopbackPool();
+        if (CustomPool()) p->fakeIpPool = Pool();
+        if (mode == "fakeip-dns-replace" || mode == "fakeip-dns-configured") {
+            p->bRedirectPrivateDNS = TRUE;
+            Check(DnsRedirectPolicy::SetPublicResolver(p->redirectDNSAddr,
+                mode == "fakeip-dns-configured" ? "9.9.9.9" : ""), "replacement resolver");
+        }
         p->bBlockUDP = mode == "blocked" || mode == "doh-blocked";
         p->bBlockIPv6 = mode == "ipv6-blocked";
         p->bDisableMDNS = mode == "mdns-blocked";
@@ -21,12 +37,35 @@ public:
     }
 };
 
-static _SockAddr CheckFakeDns(bool ipv6 = false) {
+static _SockAddr CheckFakeDns(bool ipv6 = false, FakeIp::IPv4Pool pool = FakeIp::DefaultPool) {
     const char* name = "udp-send-hook.invalid";
     auto host = gethostbyname(name);
     Check(host && host->h_addrtype == AF_INET && host->h_length == 4, "fake hostent");
     DWORD ip = 0; memcpy(&ip, host->h_addr_list[0], sizeof(ip));
-    Check((ntohl(ip) >> 16) == 0x7fff, "gethostbyname still returns FakeIP");
+    Check(ntohl(ip) == pool.network + 10, "first IPv4 FakeIP is ten addresses above the network address");
+    addrinfo ipv4Hints = {}; ipv4Hints.ai_family = AF_INET; ipv4Hints.ai_socktype = SOCK_STREAM;
+    addrinfo* ipv4Result = NULL;
+    Check(getaddrinfo(name, "9999", &ipv4Hints, &ipv4Result) == 0 && ipv4Result,
+        "getaddrinfo IPv4 FakeIP");
+    Check(reinterpret_cast<sockaddr_in*>(ipv4Result->ai_addr)->sin_addr.s_addr == ip,
+        "getaddrinfo and gethostbyname agree");
+    freeaddrinfo(ipv4Result);
+
+    ADDRINFOEXW extendedHints = {};
+    extendedHints.ai_family = AF_INET;
+    extendedHints.ai_socktype = SOCK_STREAM;
+    ADDRINFOEXW* extendedResult = NULL;
+    OVERLAPPED overlapped = {};
+    overlapped.hEvent = WSACreateEvent();
+    Check(overlapped.hEvent != WSA_INVALID_EVENT, "GetAddrInfoExW completion event");
+    Check(GetAddrInfoExW(L"udp-send-hook.invalid", L"9999", NS_ALL, NULL, &extendedHints,
+        &extendedResult, NULL, &overlapped, NULL, NULL) == 0 && extendedResult,
+        "GetAddrInfoExW FakeIP completes synchronously");
+    Check(reinterpret_cast<sockaddr_in*>(extendedResult->ai_addr)->sin_addr.s_addr == ip,
+        "GetAddrInfoExW and gethostbyname agree");
+    FreeAddrInfoExW(extendedResult);
+    WSACloseEvent(overlapped.hEvent);
+
     HWND window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
     Check(window != NULL, "DNS completion window");
     char buffer[MAXGETHOSTSTRUCT] = {};
@@ -47,8 +86,12 @@ static _SockAddr CheckFakeDns(bool ipv6 = false) {
         Check(GetAddrInfoW(L"udp-send-hook.invalid", L"9999", &hints, &result) == 0 && result, "IPv6 fake DNS");
         Check(target.Set(result->ai_addr, (int)result->ai_addrlen), "IPv6 fake address");
         FreeAddrInfoW(result);
-        Check(target.IsIPv6() && target.GetAddr6()->u.Byte[0] == 0xfd &&
-            target.GetAddr6()->u.Byte[1] == 0xff, "IPv6 FakeIP prefix");
+        IN6_ADDR expected = {};
+        expected.u.Byte[0] = 0xfd; expected.u.Byte[1] = 0xff;
+        const DWORD tail = htonl(0x7fff0001);
+        memcpy(&expected.u.Byte[12], &tail, sizeof(tail));
+        Check(target.IsIPv6() && IN6_ARE_ADDR_EQUAL(target.GetAddr6(), &expected),
+            "IPv6 FakeIP encoding is unchanged");
     }
     return target;
 }
@@ -133,6 +176,80 @@ static int SendError(int variant, const _SockAddr& target) {
     return error;
 }
 
+static void CheckFakeTcp(const _SockAddr& target) {
+    SOCKET s = Socket(false);
+    DWORD timeout = 3000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+    Check(connect(s, &target, target.Size()) == 0, "connect to IPv4 FakeIP");
+    _SockAddr peer = {};
+    int peerSize = sizeof(peer);
+    Check(getpeername(s, &peer, &peerSize) == 0 && peer == target, "TCP peer exposes the IPv4 FakeIP");
+    Check(send(s, "x", 1, 0) == 1, "TCP send");
+    char byte = 0;
+    Check(recv(s, &byte, 1, 0) == 1 && byte == 'x', "TCP echo through selected route");
+    closesocket(s);
+}
+
+static void CheckUdpEchoOnce(const _SockAddr& target) {
+    SOCKET s = Socket(true);
+    DWORD timeout = 3000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+    Check(sendto(s, "x", 1, 0, &target, target.Size()) == 1, "single UDP send");
+    char byte = 0;
+    Check(recv(s, &byte, 1, 0) == 1 && byte == 'x', "single UDP echo");
+    closesocket(s);
+}
+
+static void CheckDohRefusal(const _SockAddr& target) {
+    queryName = "1.99.168.192.in-addr.arpa";
+    const unsigned id = 0x4400;
+    auto query = Question(id, 12);
+    SOCKET tcp = Socket(false);
+    Check(connect(tcp, &target, target.Size()) == 0, "DoH TCP relay connect");
+    const char length[] = {char(query.size() >> 8), char(query.size())};
+    Check(send(tcp, length, 2, 0) == 2 && send(tcp, query.data(), (int)query.size(), 0) == query.size(),
+        "DoH TCP PTR query");
+    char prefix[14];
+    Check(RecvAll(tcp, prefix, sizeof(prefix)) && (prefix[5] & 15) == 5, "DoH TCP local refusal");
+    closesocket(tcp);
+
+    SOCKET udp = Socket(true);
+    Check(sendto(udp, query.data(), (int)query.size(), 0, &target, target.Size()) == query.size(), "DoH UDP PTR query");
+    char reply[512];
+    _SockAddr source = {};
+    int size = sizeof(source);
+    Check(recvfrom(udp, reply, sizeof(reply), 0, &source, &size) >= 12 && (reply[3] & 15) == 5,
+        "DoH UDP local refusal");
+    Check(source.IsLoopback() && !(source == target), "actual UDP relay source is preserved");
+    closesocket(udp);
+}
+
+static void CheckFakeAddressRejected(const _SockAddr& target) {
+    for (bool udp : {false, true}) {
+        SOCKET s = Socket(udp);
+        Check(connect(s, &target, target.Size()) == SOCKET_ERROR &&
+            WSAGetLastError() == WSAEHOSTUNREACH, "unroutable FakeIP connect");
+        closesocket(s);
+    }
+    SOCKET s = Socket(true);
+    char byte = 'x';
+    WSABUF buffer = {1, &byte};
+    DWORD sent = 0;
+    Check(sendto(s, &byte, 1, 0, &target, target.Size()) == SOCKET_ERROR &&
+        WSAGetLastError() == WSAEHOSTUNREACH, "unroutable FakeIP sendto");
+    Check(WSASendTo(s, &buffer, 1, &sent, 0, &target, target.Size(), NULL, NULL) == SOCKET_ERROR &&
+        WSAGetLastError() == WSAEHOSTUNREACH, "unroutable FakeIP WSASendTo");
+    GUID id = WSAID_WSASENDMSG; LPFN_WSASENDMSG sendMessage = NULL; DWORD returned = 0;
+    Check(WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id), &sendMessage,
+        sizeof(sendMessage), &returned, NULL, NULL) == 0, "sendmsg lookup");
+    WSAMSG message = {};
+    message.name = (sockaddr*)&target; message.namelen = target.Size();
+    message.lpBuffers = &buffer; message.dwBufferCount = 1;
+    Check(sendMessage(s, &message, 0, &sent, NULL, NULL) == SOCKET_ERROR &&
+        WSAGetLastError() == WSAEHOSTUNREACH, "unroutable FakeIP WSASendMsg");
+    closesocket(s);
+}
+
 static void CheckEcho(const _SockAddr& target) {
     for (int api = 0; api < 10; ++api) {
         SOCKET s = socket(target.sa_family, SOCK_DGRAM, 0);
@@ -197,7 +314,8 @@ int main(int argc, char** argv) {
     _SockAddr local = {}; local.SetIP("127.0.0.1"); local.SetPort(9999);
     int nativeErrors[3]; for (int i = 0; i < 3; ++i) nativeErrors[i] = SendError(i, local);
     SendSettings settings; settings.mode = argv[2]; Log log;
-    settings.chain.push_back(Hop(TEXT("SOCKS5"), (WORD)atoi(argv[1])));
+    settings.chain.push_back(Hop(settings.mode == "doh-fakeip-direct" ? TEXT("NOPROXY") : TEXT("SOCKS5"),
+        (WORD)atoi(argv[1])));
     if (settings.mode.find("doh") == 0) {
         settings.chain[0].dohEnabled = 1;
         strcpy_s(settings.chain[0].dohUrl.szbuf, "https://dns.google/dns-query");
@@ -210,9 +328,60 @@ int main(int argc, char** argv) {
     char pipe[MAX_PATH]; proxy->GetPRCInstance()->GetPRCPipeName(pipe, sizeof(pipe));
     Check(gp_HookWinsock(pipe) != FALSE, "own hook installation");
     if (settings.mode.find("loopback") == 0) {
-        for (const char* address : {"127.0.0.1", "127.42.3.4", "::1", "::ffff:127.0.0.1"}) CheckLoopback(address);
-    } else if (settings.mode == "fakeip" || settings.mode == "fakeip6") {
-        CheckEcho(CheckFakeDns(settings.mode == "fakeip6"));
+        for (const char* address : {"127.0.0.1", "127.42.3.4", "127.255.0.1", "::1", "::ffff:127.0.0.1"})
+            CheckLoopback(address);
+    } else if (settings.mode == "fakeip" || settings.mode == "fakeip6" || settings.mode == "fakeip-legacy" ||
+            settings.mode == "fakeip-custom") {
+        target = CheckFakeDns(settings.mode == "fakeip6", settings.Pool());
+        if (settings.mode != "fakeip6") {
+            _SockAddr tcp = target;
+            tcp.SetPort(18888);
+            CheckFakeTcp(tcp);
+        }
+        CheckEcho(target);
+        if (settings.CustomPool()) {
+            CheckLoopback("127.254.12.15");  // Adjacent to the selected pool.
+            for (DWORD offset = 11; offset <= 14; ++offset) {
+                const std::string name = "offset-" + std::to_string(offset) + ".invalid";
+                auto entry = gethostbyname(name.c_str());
+                Check(entry && entry->h_length == 4, "remaining FakeIP host in /28 pool");
+                DWORD ip = 0; memcpy(&ip, entry->h_addr_list[0], sizeof(ip));
+                Check(ntohl(ip) == settings.Pool().network + offset, "sequential FakeIP allocation");
+            }
+            Check(!gethostbyname("overflow.invalid") && WSAGetLastError() == WSAENOBUFS,
+                "exhausted FakeIP pool does not allocate its broadcast address");
+            CheckFakeDns(false, settings.Pool());
+        }
+    } else if (settings.mode == "fakeip-unmapped") {
+        target.SetIP("198.18.255.254");
+        CheckUdpEchoOnce(target);
+        target.SetPort(18888);
+        CheckFakeTcp(target);
+    } else if (settings.mode == "fakeip-disabled") {
+        CheckFakeDns(false, settings.Pool());
+        CheckLoopback("127.255.0.2");
+    } else if (settings.mode.find("fakeip-dns-") == 0 || settings.mode.find("doh-fakeip") == 0) {
+        _SockAddr mapped = CheckFakeDns(false, settings.Pool());
+        mapped.SetPort(53);
+        _SockAddr unmapped = {};
+        unmapped.SetIPLong(htonl(settings.Pool().network | 2));
+        unmapped.SetPort(53);
+        if (settings.mode == "doh-fakeip-direct") {
+            CheckFakeAddressRejected(mapped);
+            CheckFakeAddressRejected(unmapped);
+        } else if (settings.mode.find("doh-fakeip") == 0) {
+            CheckDohRefusal(mapped);
+            CheckDohRefusal(unmapped);
+        } else {
+            CheckFakeTcp(mapped);
+            CheckUdpEchoOnce(mapped);
+            if (settings.mode == "fakeip-dns-no-replace") {
+                CheckFakeAddressRejected(unmapped);
+            } else {
+                CheckFakeTcp(unmapped);
+                CheckUdpEchoOnce(unmapped);
+            }
+        }
     } else if (settings.mode == "normal") {
         CheckFakeDns();
         for (int i = 0; i < 3; ++i) Check(SendError(i, target) == nativeErrors[i], "sendto retains native argument errors");

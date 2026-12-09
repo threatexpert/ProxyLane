@@ -237,6 +237,24 @@ int ProfileShareCodecTestsMain()
     assert(ProfileShare::Decode(ProfileShare::Encode(value)) == value);
     ProfileShare::StoreDohPreferences(value, ProfileShare::LegacyDohUrl, ProfileShare::LegacyDohBootstrap);
     assert(value == original && ProfileShare::Encode(value) == code);
+    Json fakeIp = original;
+    fakeIp["fake_ip_range"] = "127.255.0.0/16";
+    value = {{"required_features", Json::array({"dns.fake-ip-range.v1"})}, {"profile", fakeIp}};
+    assert(ProfileShare::Encode(fakeIp) == V3(value));
+    assert(ProfileShare::Decode(V3(value)) == fakeIp);
+    RejectValue(fakeIp);
+    fakeIp["fake_ip_range"] = "192.168.200.128/28";
+    value["profile"] = fakeIp;
+    RejectWith(V3(value), "share.feature_mismatch");
+    value["required_features"] = Json::array({"dns.fake-ip-range.v2"});
+    assert(ProfileShare::Encode(fakeIp) == V3(value));
+    assert(ProfileShare::Decode(V3(value)) == fakeIp);
+    for (const char* invalid : {"127.0.0.0/8", "0.0.0.0/8", "224.0.0.0/8", "198.19.1.1/24",
+            "198.19.1.0/29", "198.19.1.0/30", "198.19.1.0/31", "198.19.1.0/33",
+            "198.019.1.0/24", "198.19.256.0/24", "198.19.1.0", ""}) {
+        value["profile"]["fake_ip_range"] = invalid;
+        RejectWith(V3(value), "profile.invalid_fake_ip");
+    }
     // The original v1/v2 export paths remain available without losing settings.
     combined["dns_mode"] = 1;
     ProfileShare::StoreDohPreferences(combined, ProfileShare::LegacyDohUrl, ProfileShare::LegacyDohBootstrap);

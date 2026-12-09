@@ -109,6 +109,8 @@ class CHookWinsock
 	//如果这个特制的ip出现在之后的connect动作， 则在之后的代理会用原请求解析的域名去解析并连接
 	class CDummyDNS
 	{
+		static const DWORD LastAddressId = 0xfffe;
+
 	public:
 		typedef struct
 		{
@@ -117,21 +119,18 @@ class CHookWinsock
 			char szHost[256];
 		}INFO;
 
-		CDummyDNS()
-		{
-			//127.255.0.0
-			m_DummyIP = 0x7fff0000;
-			m_DummyHandle = 0x520307;
-		}
+		CDummyDNS() : m_ipv4Pool(FakeIp::DefaultPool), m_addressId(0), m_DummyHandle(0x520307) {}
 
 		~CDummyDNS()
 		{
 
 		}
 
+		void SetIPv4Pool(FakeIp::IPv4Pool pool) { m_ipv4Pool = pool; }
+
 		BOOL IsDummyIP(DWORD dwip)
 		{
-			return (ntohl(dwip) >> 16) == 0x7fff;//127.255.x.x
+			return m_ipv4Pool.Contains(ntohl(dwip));
 		}
 
 		BOOL IsDummyIPv6(const IN6_ADDR *address)
@@ -146,50 +145,56 @@ class CHookWinsock
 				m_DummyHandle = 0x520307;
 
 			DWORD dummyip = GetDummyIP(name);
+			if (!dummyip)
+			{
+				WSASetLastError(WSAENOBUFS);
+				return NULL;
+			}
+			const hostent *entry = GetHostent(dummyip);
+			if (!entry)
+				return NULL;
 			buflen = min(sizeof(hostent), buflen);
-			memcpy(buf, GetHostent(dummyip), buflen);
+			memcpy(buf, entry, buflen);
 #pragma warning(push)
 #pragma warning(disable : 4312)
 			return (HANDLE)m_DummyHandle++;
 #pragma warning(pop)
 		}
 
-		DWORD GetDummyIP(const char *lpHost)
+		DWORD GetDummyIP(const char *host, IN6_ADDR *ipv6 = NULL)
 		{
-			INFO *pNode = GetNode(lpHost);
-			if(pNode)
-				return pNode->dummyIP;
+			CTSList<INFO>::critical lock = m_ls;
+			for (auto it = m_ls.begin(); it != m_ls.end(); ++it)
+			{
+				if (_stricmp(host, it->szHost) == 0)
+				{
+					if (ipv6)
+						*ipv6 = it->dummyIPv6;
+					return it->dummyIP;
+				}
+			}
 
-			CTSList<INFO>::critical lc = m_ls;
-			m_DummyIP++;
-			if(m_DummyIP > 0x7ffffffe)
-				m_DummyIP = 0x7fff0000;
+			// Stop before the broadcast address. Cached entries keep their original address.
+			if (m_addressId >= LastAddressId ||
+				m_addressId >= m_ipv4Pool.hostMask - FakeIp::FirstHostOffset)
+				return 0;
 
-			INFO info;
-			ZeroMemory(&info, sizeof(info));
-
-			info.dummyIP = htonl(m_DummyIP);
+			const DWORD addressId = m_addressId + 1;
+			const DWORD ipv4Offset = FakeIp::FirstHostOffset + m_addressId;
+			INFO info = {};
+			info.dummyIP = htonl(m_ipv4Pool.network | ipv4Offset);
 			info.dummyIPv6.u.Byte[0] = 0xfd;
 			info.dummyIPv6.u.Byte[1] = 0xff;
-			CopyMemory(&info.dummyIPv6.u.Byte[12], &info.dummyIP,
-				sizeof(info.dummyIP));
-			strncpy(info.szHost, lpHost, sizeof(info.szHost)-1);
+			// Keep the existing IPv6 encoding independent of the IPv4 pool.
+			const DWORD ipv6Tail = htonl(0x7fff0000 | addressId);
+			CopyMemory(&info.dummyIPv6.u.Byte[12], &ipv6Tail, sizeof(ipv6Tail));
+			strncpy(info.szHost, host, sizeof(info.szHost) - 1);
 
 			m_ls.push_front(info);
-
-			return htonl(m_DummyIP);
-		}
-
-		IN6_ADDR GetDummyIPv6(const char *lpHost)
-		{
-			INFO *node = GetNode(lpHost);
-			if (!node)
-			{
-				GetDummyIP(lpHost);
-				node = GetNode(lpHost);
-			}
-			IN6_ADDR empty = IN6ADDR_ANY_INIT;
-			return node ? node->dummyIPv6 : empty;
+			m_addressId = addressId;
+			if (ipv6)
+				*ipv6 = info.dummyIPv6;
+			return info.dummyIP;
 		}
 
 		BOOL GetHostByIP(DWORD dummyip, char *lpbuf, int bufsize)
@@ -237,24 +242,10 @@ class CHookWinsock
 			//return &m_ht;
 		};
 
-		INFO *GetNode(const char *name)
-		{
-			CTSList<INFO>::critical lc = m_ls;
-			for(list<INFO>::iterator it=m_ls.begin(); it!=m_ls.end(); it++)
-			{
-				if(_stricmp(name, it->szHost) == 0)
-					return &*it;
-			}
-			return NULL;
-		}
-
-		//BOOL RemoveNode();
-
 	private:
 
-		char hoststruct[MAXGETHOSTSTRUCT];
-		hostent m_ht;
-		DWORD m_DummyIP;
+		FakeIp::IPv4Pool m_ipv4Pool;
+		DWORD m_addressId;
 		DWORD m_DummyHandle;
 		CTSList<INFO> m_ls;
 	};//CDummyDNS end
@@ -461,6 +452,10 @@ class CHookWinsock
 				*proxyInfo = pi;
             if (m_pHW->IsDohDnsDestination(pCI->dstAddr)) {
                 if (pi.GetProxyType() != PROXYTYPE_NOPROXY) return HOOK_REDIRECTED;
+                if (m_pHW->IsDummyIPv4Destination(pCI->dstAddr)) {
+                    WSASetLastError(WSAEHOSTUNREACH);
+                    return HOOK_FAILED;
+                }
                 return HOOK_BYPASS;
             }
 
@@ -469,6 +464,11 @@ class CHookWinsock
 			// and substitutes only the upstream destination.
 			if (DnsRedirectPolicy::ShouldRedirect(*pCI, m_pHW->m_psi, pi))
 				return HOOK_REDIRECTED;
+			if (pCI->IsFakeIpDns() && !pCI->IsDNValid())
+			{
+				WSASetLastError(WSAEHOSTUNREACH);
+				return HOOK_FAILED;
+			}
 
 			if (pCI->IsDNValid())
 				return HOOK_REDIRECTED;
@@ -833,14 +833,27 @@ private:
 	BOOL EnsureRequestPipe();
 	void LogBlockedIPv6(SOCKET socketHandle, const _SockAddr& destination);
 	void LogBlockedUDP(SOCKET socketHandle, const SOCKADDR* destination, int length);
-	BOOL IsUdpAllowedLoopback(const _SockAddr& address);
+	BOOL IsDummyIPv4Destination(const _SockAddr& address)
+	{
+		return (m_psi.nDNSOption == PSI_DNSOPT_REMOTE || m_psi.nDNSOption == PSI_DNSOPT_DOH) &&
+			address.IsIPv4() && m_DummyDNS.IsDummyIP(address.GetdwIP());
+	}
+	BOOL IsFakeIpDnsDestination(const _SockAddr& address)
+	{
+		return address.GetPort() == 53 && IsDummyIPv4Destination(address);
+	}
+	BOOL IsUnreservedLoopback(const _SockAddr& address)
+	{
+		return address.IsLoopback() && !IsDummyIPv4Destination(address);
+	}
+	BOOL ResolveFakeDestination(PRCClient& client);
     BOOL IsDohDnsDestination(const _SockAddr& address) {
         if (m_psi.nDNSOption != PSI_DNSOPT_DOH || address.GetPort() != 53) return FALSE;
         return DohPolicy::DnsDestination(address) ||
             (address.IsIPv4() && m_DummyDNS.IsDummyIP(address.GetdwIP())) ||
             (address.IsIPv6() && m_DummyDNS.IsDummyIPv6(address.GetAddr6()));
     }
-    BOOL IsDohDnsRequest(const SOCKADDR* destination, int length);
+    BOOL ShouldHandleUdpDestination(const SOCKADDR* destination, int length);
 	BOOL IsUdpLoopbackDestination(SOCKET socketHandle, const SOCKADDR* destination, int length);
 	struct UdpSendTarget {
 		_SockAddr address;

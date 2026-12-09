@@ -58,7 +58,7 @@ static SOCKET OpenDohClient(IGlobalProxy* proxy, const char* domain, bool udp, _
     wcscpy_s(identity.szAppPath, L"C:\\ProxyLaneTests\\RegisteredDoh.exe");
     header.action = PRCPD_REGISTER_PROCESS_IDENTITY; header.dataSize = sizeof(identity);
     PipeWrite(pipe, &header, sizeof(header)); PipeWrite(pipe, &identity, sizeof(identity));
-    c.srcAddr = source; c.dstAddr.SetIP("127.255.0.1"); c.dstAddr.SetPort(18888);
+    c.srcAddr = source; c.dstAddr.SetIP("198.18.0.1"); c.dstAddr.SetPort(18888);
     strcpy_s(c.szDomainName, domain);
     header.action = PRCPD_REGISTERCLIENT; header.flag = 0; header.dataSize = sizeof(c);
     PipeWrite(pipe, &header, sizeof(header)); PipeWrite(pipe, &c, sizeof(c)); PipeRead(pipe, &header, sizeof(header));
@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
         IProxyTester* tester = proxy->CreateTester();
         Check(tester != NULL,"create DoH tester");
         PRCClient client = {}; client.sType = SOCK_STREAM;
-        client.dstAddr.SetIP("127.255.0.1"); client.dstAddr.SetPort(18888);
+        client.dstAddr.SetIP("198.18.0.1"); client.dstAddr.SetPort(18888);
         strcpy_s(client.szDomainName,"example.org");
         BOOL started = settings.chain.size()==1 ? tester->Start(&result,&client,&first) :
             tester->StartChain(&result,&client,settings.chain.data(),(int)settings.chain.size());

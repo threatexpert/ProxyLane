@@ -307,8 +307,7 @@ Text Config::GroupsFor(const Text &path) const
     return label;
 }
 Lock::Lock(const Text &root)
-    : mutex(root.empty() ? CreateMutexW(nullptr, FALSE, L"Global\\ProxyLane.DirectGuard.Policy")
-                         : Group(GetCurrentProcess(), root).Mutex(L"Policy"))
+    : mutex(Group(GetCurrentProcess(), root).Mutex(L"Policy"))
 {
     if (!mutex)
         Win(GetLastError());
@@ -319,34 +318,6 @@ Lock::Lock(const Text &root)
 Lock::~Lock()
 {
     ReleaseMutex(mutex);
-}
-CRegKey LegacyStore()
-{
-    CRegKey key;
-    LONG e = key.Open(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ProxyLane\\DirectGuard", KEY_READ | KEY_WOW64_64KEY);
-    if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) Win(e);
-    return key;
-}
-static Text StringValue(HKEY key, LPCWSTR name)
-{
-    if (!key)
-        return {};
-    for (;;)
-    {
-        DWORD size = 0, type = 0;
-        LONG e = RegQueryValueExW(key, name, nullptr, &type, nullptr, &size);
-        if (e == ERROR_FILE_NOT_FOUND)
-            return {};
-        Win(e);
-        std::vector<WCHAR> v(size / 2 + 1);
-        e = RegQueryValueExW(key, name, nullptr, &type, (BYTE *)v.data(), &size);
-        if (e == ERROR_MORE_DATA)
-            continue;
-        Win(e);
-        if (type != REG_SZ)
-            Win(ERROR_INVALID_DATA);
-        return v.data();
-    }
 }
 static Text ConfigVersion(const Text &xml, const std::vector<Rule> &rules)
 {
@@ -359,7 +330,7 @@ static Text ConfigVersion(const Text &xml, const std::vector<Rule> &rules)
         }
     return Digest(input);
 }
-static Config ParseRules(const Text &xml, bool legacy, bool allowUnresolved = false)
+static Config ParseRules(const Text &xml, bool allowUnresolved)
 {
     Config c;
     CComPtr<IXMLDOMDocument> doc;
@@ -378,16 +349,12 @@ static Config ParseRules(const Text &xml, bool legacy, bool allowUnresolved = fa
     Check(top->get_tagName(&name));
     if (name != L"rules")
         Win(ERROR_INVALID_DATA);
-    if (!legacy)
-    {
-        Text watch = Attr(top, L"watch");
-        if (watch != L"true" && watch != L"false") Win(ERROR_INVALID_DATA);
-        c.watch = watch == L"true";
-        c.owner = Attr(top, L"id");
-        if (c.owner.size() != 32 || c.owner.find_first_not_of(L"0123456789abcdefABCDEF") != Text::npos)
-            Win(ERROR_INVALID_DATA);
-        c.migrated = Attr(top, L"legacy") == L"true";
-    }
+    Text watch = Attr(top, L"watch");
+    if (watch != L"true" && watch != L"false") Win(ERROR_INVALID_DATA);
+    c.watch = watch == L"true";
+    c.owner = Attr(top, L"id");
+    if (c.owner.size() != 32 || c.owner.find_first_not_of(L"0123456789abcdefABCDEF") != Text::npos)
+        Win(ERROR_INVALID_DATA);
     CComPtr<IXMLDOMNodeList> nodes;
     Check(top->selectNodes(CComBSTR(L"rule"), &nodes));
     for (;;)
@@ -412,42 +379,19 @@ static Config ParseRules(const Text &xml, bool legacy, bool allowUnresolved = fa
         }
         c.rules.push_back(r);
     }
-    if (!legacy) c.version = ConfigVersion(xml, c.rules);
-    return c;
-}
-Config LegacyConfig(HKEY root)
-{
-    Config c;
-    CRegKey settings;
-    if (!root)
-        return c;
-    auto e = settings.Open(root, L"Settings", KEY_READ);
-    if (e == ERROR_FILE_NOT_FOUND)
-        return c;
-    Win(e);
-    Text raw = StringValue(settings, L"Configuration");
-    if (raw.empty())
-        return c;
-    if (raw.size() < 36 || raw[1] != L'\n' || raw[34] != L'\n' || (raw[0] != L'0' && raw[0] != L'1'))
-        Win(ERROR_INVALID_DATA);
-    c.watch = raw[0] == L'1';
-    c.version = raw.substr(2, 32);
-    Config parsed = ParseRules(raw.substr(35), true);
-    c.rules.swap(parsed.rules);
-    c.migrated = true;
+    c.version = ConfigVersion(xml, c.rules);
     return c;
 }
 Config Load(const Text &root, bool allowUnresolved)
 {
     Text xml = ReadTextFile(Join(root, configFilename));
-    return xml.empty() ? Config() : ParseRules(xml, false, allowUnresolved);
+    return xml.empty() ? Config() : ParseRules(xml, allowUnresolved);
 }
 static void WriteConfig(const Text &root, Config &c)
 {
     if (c.owner.empty()) c.owner = NewId();
     Text raw = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rules id=\"" + c.owner + L"\" revision=\"" + NewId() +
-               L"\" watch=\"" + (c.watch ? L"true" : L"false") + L"\" legacy=\"" +
-               (c.migrated ? L"true" : L"false") + L"\">\n";
+               L"\" watch=\"" + (c.watch ? L"true" : L"false") + L"\">\n";
     for (auto &r : c.rules)
         raw += L"  <rule group=\"" + Escape(r.group) + L"\" path=\"" + Escape(r.path) + L"\" recursive=\"" +
                (r.recursive ? L"true" : L"false") + L"\"/>\n";
@@ -462,67 +406,14 @@ void Commit(const Text &root, Config &c)
         throw Error{T(L"配置文件已更改，请重新打开。", L"The configuration file changed. Reopen the manager.")};
     WriteConfig(root, c);
 }
-static Ledger LegacyLedger(HKEY root)
-{
-    Ledger rows;
-    CRegKey k;
-    if (!root)
-        return rows;
-    auto e = k.Open(root, L"Paths", KEY_READ);
-    if (e == ERROR_FILE_NOT_FOUND)
-        return rows;
-    Win(e);
-    for (DWORD i = 0;; ++i)
-    {
-        WCHAR name[256];
-        DWORD len = _countof(name), bytes = 0, type = 0;
-        e = RegEnumValueW(k, i, name, &len, nullptr, &type, nullptr, &bytes);
-        if (e == ERROR_NO_MORE_ITEMS)
-            break;
-        Win(e);
-        if (type != REG_MULTI_SZ || bytes % 2)
-            Win(ERROR_INVALID_DATA);
-        std::vector<WCHAR> buf(bytes / 2 + 2);
-        e = RegQueryValueExW(k, name, nullptr, &type, (BYTE *)buf.data(), &bytes);
-        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_MORE_DATA)
-        {
-            --i;
-            continue;
-        }
-        Win(e);
-        const WCHAR *p = buf.data(), *end = p + bytes / 2;
-        Text fields[4];
-        for (auto &s : fields)
-        {
-            auto zero = std::find(p, end, L'\0');
-            if (zero == end)
-                Win(ERROR_INVALID_DATA);
-            s.assign(p, zero);
-            p = zero + 1;
-        }
-        Entry row{fields[0], fields[1], fields[2], _wcstoui64(fields[3].c_str(), nullptr, 10)};
-        if (row.path.empty() || !Equal(IdentityName(row.path), name))
-            Win(ERROR_INVALID_DATA);
-        rows[row.path] = row;
-    }
-    return rows;
-}
-void InitializeStore(const Text &root, HKEY legacy, const Text &other)
+void InitializeStore(const Text &root)
 {
     Lock lock(root);
-    if (FileStamp(Join(root, configFilename))) { Load(root); return; }
-    // The old registry store may be claimed by either portable or user settings.
-    // Serialize that one-time decision across both directories.
-    std::unique_ptr<Lock> migration(legacy ? new Lock(Text()) : nullptr);
-    if (!other.empty() && FileStamp(Join(other, configFilename))) legacy = nullptr;
-    Config c = LegacyConfig(legacy);
-    if (c.migrated)
+    if (!FileStamp(Join(root, configFilename)))
     {
-        auto rows = LegacyLedger(legacy);
-        for (const auto &row : rows) Record(root, row.second);
+        Config config;
+        WriteConfig(root, config);
     }
-    // Write the XML last so an interrupted migration can safely be retried.
-    WriteConfig(root, c);
 }
 void Scan(const Rule &r, const Text &stateFolder, const Visitor &v, const Text &start, bool early)
 {

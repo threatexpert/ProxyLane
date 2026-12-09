@@ -55,7 +55,7 @@ def signaled(name, presence=False):
 def prepare(folder):
     targets = folder / "targets"
     targets.mkdir()
-    config = ET.Element("rules", id=uuid.uuid4().hex, watch="true", legacy="false")
+    config = ET.Element("rules", id=uuid.uuid4().hex, watch="true")
     ET.SubElement(config, "rule", group="QA", recursive="false", path=str(targets / "*.exe"))
     ET.ElementTree(config).write(folder / "ProxyLane.DirectGuard.xml", encoding="utf-8")
     return subprocess.check_output([str(FIXTURE), "--group-name", str(folder)], text=True).strip()

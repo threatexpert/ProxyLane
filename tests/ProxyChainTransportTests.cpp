@@ -381,7 +381,7 @@ static bool Through(Settings& settings, Log& log, WORD targetPort, bool byName, 
 	Check(GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) != FALSE, "process identity");
 	registration.processCreateTime = ((ULONGLONG)created.dwHighDateTime << 32) | created.dwLowDateTime;
 	registration.srcAddr = source;
-	registration.dstAddr.SetIP(targetIp ? targetIp : byName ? "127.255.0.1" : "127.0.0.1");
+	registration.dstAddr.SetIP(targetIp ? targetIp : byName ? "198.18.0.1" : "127.0.0.1");
 	registration.dstAddr.SetPort(targetPort);
 	if (byName) strcpy_s(registration.szDomainName, "localhost");
 	header.action = PRCPD_REGISTERCLIENT;

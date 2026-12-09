@@ -124,6 +124,7 @@ INT CPRCUdpServer::OnLocalThreadRegister(LPPRCClient lpPRCClient)
 
 	DnsRedirectPolicy::Apply(*lpPRCClient, settings, pisetting);
     if (settings.bBlockUDP && DohPolicy::Intercept(*lpPRCClient, pisetting)) return -WSAEACCES;
+	if (DohPolicy::RejectUnroutedFakeIpDns(*lpPRCClient, pisetting)) return -WSAEHOSTUNREACH;
 
 	if(!m_ProxyTaskMgr.OnNewTask(lpPRCClient, &pisetting))
 	{

@@ -44,9 +44,10 @@ def exact(sock, count):
 
 
 class Proxy:
-    def __init__(self, kind, udp_domain=None):
+    def __init__(self, kind, udp_target=None, tcp_target=None):
         self.kind = kind
-        self.udp_domain = udp_domain
+        self.udp_target = udp_target
+        self.tcp_target = tcp_target
         self.requests = []
         self.errors = []
         self.listener = socket.socket()
@@ -89,13 +90,18 @@ class Proxy:
                                 if peer in ready or not ready:
                                     return
                                 packet, source = udp.recvfrom(65536)
-                                if self.udp_domain is None:
+                                if self.udp_target is None:
                                     assert packet[3] in (1, 4), "UDP must use a numeric DoH answer"
                                 else:
-                                    assert packet[3] == 3, "FakeIP must recover the original domain"
-                                    size = packet[4]
-                                    assert packet[5:5+size].decode() == self.udp_domain
-                                    assert struct.unpack("!H", packet[5+size:7+size])[0] == 9999
+                                    name, target_port, address_type = self.udp_target
+                                    assert packet[3] == address_type, packet
+                                    if address_type == 3:
+                                        end = 5 + packet[4]
+                                        assert packet[5:end].decode() == name
+                                    else:
+                                        end = 8
+                                        assert socket.inet_ntop(socket.AF_INET, packet[4:end]) == name
+                                    assert struct.unpack("!H", packet[end:end+2])[0] == target_port
                                 self.requests.append(("udp", packet[3]))
                                 udp.sendto(packet, source)
                     assert cmd == 1
@@ -124,9 +130,14 @@ class Proxy:
                     peer.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
                 else:
                     peer.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                if port == 18888:
-                    ipaddress.ip_address(host)
-                    assert atyp != 3 and host != "127.255.0.1", "business target must use a real numeric answer"
+                if self.tcp_target is not None or port == 18888:
+                    if self.tcp_target is not None:
+                        assert (host, port, atyp) == self.tcp_target, (host, port, atyp)
+                    else:
+                        address = ipaddress.ip_address(host)
+                        assert (
+                            atyp != 3 and address not in ipaddress.ip_network("198.18.0.0/16")
+                        ), "business target must use a real numeric answer"
                     while data := peer.recv(65536):
                         peer.sendall(data)
                     return

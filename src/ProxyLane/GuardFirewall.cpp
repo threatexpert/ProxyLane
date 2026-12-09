@@ -67,10 +67,9 @@ class Firewall : public Policy
     std::map<Text, Text, Less> groupedNames;
     bool indexed = false;
     Text owner;
-    bool adoptLegacy;
     Text RuleId(const Text &path) const
     {
-        return IdentityName(owner.empty() ? path : owner + L"\n" + path);
+        return IdentityName(owner + L"\n" + path);
     }
 
     void IndexRules()
@@ -98,13 +97,11 @@ class Firewall : public Policy
                 if (Get(rule, &INetFwRule::get_Grouping) != group) continue;
                 Text app = Get(rule, &INetFwRule::get_ApplicationName);
                 if (app.empty()) continue;
-                auto ownsName = [&](const Text &id) {
-                    Text suffix = L" · " + id.substr(wcslen(group) + 1);
-                    return name == id || (name.compare(wcslen(group), 2, L" [") == 0 && name.size() >= suffix.size() &&
-                           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0);
-                };
-                if (ownsName(RuleId(app))) names[app] = name;
-                else if (adoptLegacy && ownsName(IdentityName(app))) names.emplace(app, name);
+                const Text id = RuleId(app);
+                const Text suffix = L" · " + id.substr(wcslen(group) + 1);
+                if (name == id || (name.compare(wcslen(group), 2, L" [") == 0 && name.size() >= suffix.size() &&
+                                   name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0))
+                    names[app] = name;
             }
             groupedNames.swap(names);
             indexed = true;
@@ -153,7 +150,7 @@ class Firewall : public Policy
     }
 
   public:
-    Firewall(const Text &owner, bool adoptLegacy) : owner(owner), adoptLegacy(adoptLegacy)
+    explicit Firewall(const Text &owner) : owner(owner)
     {
         Check(policy.CoCreateInstance(__uuidof(NetFwPolicy2)));
         Check(policy->get_Rules(&rules));
@@ -264,12 +261,8 @@ class Firewall : public Policy
     }
 };
 } // namespace
-std::unique_ptr<Policy> OpenFirewall()
-{
-    return std::unique_ptr<Policy>(new Firewall({}, false));
-}
 std::unique_ptr<Policy> StoreFirewall(const Config &c)
 {
-    return std::unique_ptr<Policy>(new Firewall(c.owner, c.migrated));
+    return std::unique_ptr<Policy>(new Firewall(c.owner));
 }
 } // namespace Guard

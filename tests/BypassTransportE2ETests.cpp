@@ -149,7 +149,7 @@ static bool Run(int domain, DWORD transport, const TCHAR* type, const TCHAR* psk
 		"process identity");
 	registration.processCreateTime = ((ULONGLONG)created.dwHighDateTime << 32) | created.dwLowDateTime;
 	registration.srcAddr = source;
-	registration.dstAddr.SetIP(literalIPv6 ? "::1" : byName ? "127.255.0.1" : "127.0.0.1");
+	registration.dstAddr.SetIP(literalIPv6 ? "::1" : byName ? "198.18.0.1" : "127.0.0.1");
 	if (domain == 2)
 	{
 		sockaddr_in6 fake = {};

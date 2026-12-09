@@ -90,6 +90,8 @@
 #define IDC_EDIT_DOH_BOOTSTRAP          0x2422
 #define IDC_STATIC_DOH_URL              0x2423
 #define IDC_STATIC_DOH_BOOTSTRAP        0x2424
+#define IDC_BUTTON_FAKEIP               0x2426
+#define IDC_EDIT_FAKEIP                 0x2427
 #define IDC_STATIC_TRANSPORT_LABEL      1067
 #define IDC_COMBO_TRANSPORT             1068
 #define IDC_STATIC_PSK_LABEL            1069

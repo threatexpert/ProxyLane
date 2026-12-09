@@ -546,7 +546,8 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 
 		case PRCPD_GET_SETTINGS_INFO:
 			{
-				ProxySettingsInfo psi;
+				ProxySettingsInfo psi = {};
+				const DWORD requestedSize = hdr.dataSize;
 
 				bRet = m_pPRC->GetProxySettingsInfo(&psi);
 
@@ -556,11 +557,12 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 
 				if(bRet)
 				{
-					hdr.dataSize = sizeof(psi); //协议头后面的数据长度
+					hdr.dataSize = requestedSize == PROXY_SETTINGS_LEGACY_SIZE ||
+						requestedSize == PROXY_SETTINGS_PRESET_SIZE ? requestedSize : sizeof(psi);
 					if (! WritePipe(hPipe, &hdr, sizeof(hdr)))
 						goto SEC_ERROR;
 					//写数据
-					if (! WritePipe(hPipe, &psi, sizeof(psi)))
+					if (! WritePipe(hPipe, &psi, hdr.dataSize))
 						goto SEC_ERROR;
 				}else
 				{

@@ -228,6 +228,9 @@
     <ClInclude Include="structinfo.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FakeIpPool.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="TcpProxyTask.h">
       <Filter>Header Files</Filter>
     </ClInclude>

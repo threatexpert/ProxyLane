@@ -48,6 +48,13 @@ int main()
     assert(DohPolicy::Intercept(dnsClient, dnsProxy));
     dnsProxy.strProxyType = TEXT("NOPROXY");
     assert(!DohPolicy::Intercept(dnsClient, dnsProxy));
+    dnsClient.szDomainName[0] = '\0';
+    dnsClient.routingFlags = PRC_CLIENT_FLAG_FAKEIP_DNS;
+    assert(DohPolicy::RejectUnroutedFakeIpDns(dnsClient, dnsProxy));
+    dnsProxy = Socks5Proxy();
+    dnsProxy.dohEnabled = 1;
+    assert(DohPolicy::Intercept(dnsClient, dnsProxy));
+    assert(!DohPolicy::RejectUnroutedFakeIpDns(dnsClient, dnsProxy));
     std::vector<_SockAddr> bootstrap;
     assert(DohPolicy::Parse("https://resolver.example:8443/dns-query", "1.1.1.1, 2001:4860:4860::8888", false, bootstrap));
     assert(bootstrap.size() == 2 && bootstrap[0].GetPort() == 8443 && bootstrap[1].IsIPv6());
@@ -91,6 +98,24 @@ int main()
 	assert(DnsRedirectPolicy::Apply(client, settings, proxy));
 	assert(client.dstAddr == Address("192.168.50.1"));
 	assert(client.GetProxyDestination() == Address("8.8.8.8"));
+
+	for (const char* ip : {"198.18.0.2", "127.255.0.2"}) {
+		client.zero();
+		client.dstAddr = Address(ip);
+		assert(!DnsRedirectPolicy::Apply(client, settings, proxy));
+		client.routingFlags = PRC_CLIENT_FLAG_FAKEIP_DNS;
+		strcpy_s(client.szDomainName, "resolver.example");
+		assert(DnsRedirectPolicy::SetPublicResolver(settings.redirectDNSAddr, ""));
+		assert(DnsRedirectPolicy::Apply(client, settings, proxy));
+		assert(client.dstAddr == Address(ip) && client.GetProxyDestination() == Address("8.8.8.8"));
+		client.routingFlags |= PRC_CLIENT_FLAG_FAKEIP_DOH;
+		assert(!DnsRedirectPolicy::Apply(client, settings, proxy));
+		assert(DohPolicy::RejectUnroutedFakeIpDns(client, proxy));
+		client.routingFlags &= ~PRC_CLIENT_FLAG_FAKEIP_DOH;
+		settings.bRedirectPrivateDNS = FALSE;
+		assert(!DnsRedirectPolicy::Apply(client, settings, proxy));
+		settings.bRedirectPrivateDNS = TRUE;
+	}
 
 	client.zero();
 	client.dstAddr = Address("192.168.50.1", 54);

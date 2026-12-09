@@ -61,7 +61,6 @@ struct Config
 {
     bool watch = false;
     Text version, owner;
-    bool migrated = false;
     std::vector<Rule> rules;
     Text GroupsFor(const Text &path) const;
 };
@@ -88,9 +87,7 @@ HANDLE WatchConfigFolder(const Text &root);
 Text NewId();
 Summary ReadSummary(const Text &root);
 void WriteSummary(const Text &root, const Summary &summary);
-CRegKey LegacyStore();
-Config LegacyConfig(HKEY key);
-void InitializeStore(const Text &root, HKEY legacy, const Text &other = {});
+void InitializeStore(const Text &root);
 Config Load(const Text &root, bool allowUnresolved = false);
 void Commit(const Text &root, Config &config);
 Ledger ReadLedger(const Text &root, const std::function<bool()> &cancel = {});
@@ -126,7 +123,6 @@ class Policy
 };
 void ConfigureScope(INetFwRule *rule);
 bool CorrectScope(INetFwRule *rule);
-std::unique_ptr<Policy> OpenFirewall();
 std::unique_ptr<Policy> StoreFirewall(const Config &config);
 using OpenPolicy = std::function<std::unique_ptr<Policy>()>;
 class Worker
@@ -145,5 +141,5 @@ class Worker
     bool Applying() const;
 };
 void ShowManager(HANDLE owner, const Text &root, Worker &worker, HANDLE show, HANDLE profile);
-int Session(const Text &mode, DWORD pid, bool zh, const Text &root, const Text &other);
+int Session(const Text &mode, DWORD pid, bool zh, const Text &root);
 } // namespace Guard

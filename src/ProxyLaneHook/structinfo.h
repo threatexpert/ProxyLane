@@ -4,6 +4,7 @@
 #include "InetCompat.h"
 #include "ProcessIdentity.h"
 #include "AppLauncherProtocol.h"
+#include "FakeIpPool.h"
 
 #pragma pack(push, 1)
 
@@ -281,12 +282,15 @@ typedef struct  _tagProxySettingsInfo
 	BOOL bRedirectPrivateDNS;  // 服务器解析时将内网 :53 替换为公共 DNS
 	_SockAddr redirectDNSAddr;
 	BOOL bBlockPing;           // ICMP Echo uses local loopback replies; default off.
+	BOOL bLoopbackFakeIP;      // Retained for Hooks that support only the two presets.
+	FakeIp::IPv4Pool fakeIpPool;
 }ProxySettingsInfo, *LPProxySettingsInfo;
+static const DWORD PROXY_SETTINGS_LEGACY_SIZE = offsetof(ProxySettingsInfo, bLoopbackFakeIP);
+static const DWORD PROXY_SETTINGS_PRESET_SIZE = offsetof(ProxySettingsInfo, fakeIpPool);
 
 #define PSI_DNSOPT_LOCAL 0
 #define PSI_DNSOPT_REMOTE 1
 #define PSI_DNSOPT_DOH 2 // FakeIP resolution plus host-side DNS-to-DoH interception.
-
 
 typedef struct _tagPRCINFO
 {
@@ -303,6 +307,8 @@ typedef struct _tagPRCINFO
 
 #define PRC_CLIENT_FLAG_DNS_REDIRECT 0x00000001
 #define PRC_CLIENT_FLAG_DOH_RESOLVED 0x00000002
+#define PRC_CLIENT_FLAG_FAKEIP_DNS 0x00000004
+#define PRC_CLIENT_FLAG_FAKEIP_DOH 0x00000008
 
 typedef struct _tagPRCClient
 {
@@ -329,6 +335,14 @@ typedef struct _tagPRCClient
 
 	DWORD reserved;
 	BOOL IsDNValid(){ return szDomainName[0] != '\0';}
+	BOOL IsFakeIpDns() const
+	{
+		return (routingFlags & PRC_CLIENT_FLAG_FAKEIP_DNS) != 0 && dstAddr.GetPort() == 53;
+	}
+	BOOL RequiresDohForFakeIp() const
+	{
+		return IsFakeIpDns() && (routingFlags & PRC_CLIENT_FLAG_FAKEIP_DOH) != 0;
+	}
 	BOOL HasProxyDestination() const
 	{
 		return (routingFlags & (PRC_CLIENT_FLAG_DNS_REDIRECT | PRC_CLIENT_FLAG_DOH_RESOLVED)) != 0;

@@ -14,7 +14,13 @@ inline bool DnsDestination(const _SockAddr& address) {
 }
 inline bool Intercept(const PRCClient& client, ProxyInfo& proxy) {
     return proxy.dohEnabled && proxy.GetProxyType() != PROXYTYPE_NOPROXY &&
-        (DnsDestination(client.dstAddr) || (client.szDomainName[0] && client.dstAddr.GetPort() == 53));
+        (client.IsFakeIpDns() || DnsDestination(client.dstAddr) ||
+            (client.szDomainName[0] && client.dstAddr.GetPort() == 53));
+}
+inline bool RejectUnroutedFakeIpDns(const PRCClient& client, ProxyInfo& proxy) {
+    if (client.RequiresDohForFakeIp()) return !Intercept(client, proxy);
+    return client.IsFakeIpDns() && !client.szDomainName[0] &&
+        !client.HasProxyDestination() && !Intercept(client, proxy);
 }
 inline bool Parse(const char* url, const char* bootstrap, bool blockIPv6,
     std::vector<_SockAddr>& endpoints) {

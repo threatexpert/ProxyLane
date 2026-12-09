@@ -40,6 +40,13 @@ namespace DnsRedirectPolicy
 		return FALSE;
 	}
 
+	inline BOOL SetPublicResolver(_SockAddr& address, const char* value)
+	{
+		address.Clear();
+		return address.SetIP(value && *value ? value : "8.8.8.8") &&
+			IsValidPublicResolver(address);
+	}
+
 	inline BOOL ShouldRedirect(const PRCClient& client,
 		const ProxySettingsInfo& settings, ProxyInfo& proxy)
 	{
@@ -47,8 +54,9 @@ namespace DnsRedirectPolicy
 			settings.bRedirectPrivateDNS &&
 			proxy.GetProxyType() != PROXYTYPE_NOPROXY &&
 			client.dstAddr.GetPort() == 53 &&
-			client.szDomainName[0] == '\0' &&
-			IsPrivateDnsAddress(client.dstAddr) &&
+			!client.RequiresDohForFakeIp() &&
+			(client.IsFakeIpDns() ||
+				(client.szDomainName[0] == '\0' && IsPrivateDnsAddress(client.dstAddr))) &&
 			IsValidPublicResolver(settings.redirectDNSAddr);
 	}
 

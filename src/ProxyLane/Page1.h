@@ -240,6 +240,8 @@ public:
     CToggleButton m_btnDNSDoh;
     CModernButton m_btnDohPreset;
     CSoftEdit m_editDohUrl, m_editDohBootstrap;
+	CModernButton m_btnFakeIp;
+	CSoftEdit m_editFakeIp;
     BOOL ApplyDohSettings(ProxyInfo& proxy);
 	CToggleButton m_btnRedirectPrivateDNS;
 	CSoftEdit   m_editRedirectDNS;
@@ -259,6 +261,7 @@ public:
     afx_msg void OnProtocolChanged();
 	afx_msg void OnDnsSettingsChanged();
     afx_msg void OnDohPreset();
+	afx_msg void OnFakeIpPreset();
 	afx_msg void OnCbnEditchangeComboCfgs();
 	afx_msg void OnCfgoptLoad();
 	afx_msg void OnCfgoptSave();
@@ -276,7 +279,8 @@ public:
 	afx_msg void OnBnClickedHookChildProcess();
 	void UpdateChildFilterEnable();
 	void UpdateDnsRedirectEnable();
-	BOOL ValidateDnsRedirectSettings(BOOL showError);
+	CString GetFakeIpRange() const;
+	BOOL ValidateDnsSettings(BOOL showError, CString* failureReason = nullptr);
 	void PublishChildFilterSnapshot();
 	void PublishTargetFilterSnapshot();
 	void PublishProfileSnapshots();

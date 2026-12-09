@@ -18,9 +18,9 @@ int main(int argc,char** argv) {
         addrinfo hints={},*resolved=nullptr;hints.ai_family=AF_INET;hints.ai_socktype=SOCK_DGRAM;
         check(!getaddrinfo("udp-block-regression.invalid","443",&hints,&resolved),"FakeIP DNS resolution");
         auto fake=((sockaddr_in*)resolved->ai_addr)->sin_addr;
-        check((ntohl(fake.s_addr)>>16)==0x7fff,"DNS did not return FakeIP");
+        check((ntohl(fake.s_addr)>>16)==0xc612,"DNS did not return FakeIP");
         freeaddrinfo(resolved);
-        const char* targets[]={"127.255.0.1","127.255.255.254","::ffff:127.255.0.1","fdff::1","192.0.2.10","2001:db8::1"};
+        const char* targets[]={"198.18.0.1","198.18.255.254","::ffff:198.18.0.1","fdff::1","192.0.2.10","2001:db8::1"};
         int attempts=0;
         for(const char* target:targets) for(int api=0;api<5;++api) {
             sockaddr_storage address={};int family=strchr(target,':')?AF_INET6:AF_INET;

@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 
+from e2e.doh_transport import isolate_controller
+
 
 CLIENT_CODE = r'''
 import socket
@@ -27,7 +29,7 @@ mapped = connect_error("::ffff:127.0.0.1")
 remote_results = socket.getaddrinfo(
     "proxylane-ipv6-block.invalid", 22, socket.AF_UNSPEC, socket.SOCK_STREAM)
 remote_ipv4_only = bool(remote_results) and all(
-    family == socket.AF_INET and address[0].startswith("127.255.")
+    family == socket.AF_INET and address[0].startswith("198.18.")
     for family, _type, _protocol, _name, address in remote_results)
 try:
     socket.getaddrinfo(
@@ -49,6 +51,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as output:
 
 
 def main():
+    isolate_controller()
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", default=os.path.join(
         os.path.dirname(__file__), "..", "bin"))

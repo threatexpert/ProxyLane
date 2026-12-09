@@ -107,8 +107,7 @@ void File(const Text &p)
 }
 struct Fixture
 {
-    Text dir, key;
-    CRegKey store;
+    Text dir;
     Fixture()
     {
         Text tmp = Parent(OwnImage());
@@ -118,15 +117,9 @@ struct Fixture
         StringFromGUID2(g, id, 40);
         dir = Join(tmp, L"PL-native-guard-" + Text(id));
         Make(dir);
-        key = L"Software\\ProxyLane.Tests\\" + Text(id);
-        Win(store.Create(HKEY_CURRENT_USER, key.c_str()));
     }
     ~Fixture()
     {
-        store.Close();
-        CRegKey parent;
-        parent.Open(HKEY_CURRENT_USER, L"Software\\ProxyLane.Tests", KEY_WRITE);
-        parent.RecurseDeleteKey(key.substr(key.rfind(L'\\') + 1).c_str());
         // All children are files and directories created by this fixture.
         Text paths = dir + L'\0';
         SHFILEOPSTRUCTW op = {};
@@ -175,19 +168,19 @@ void Test(bool live)
     deep.recursive = true;
     auto nested = Join(v1, L"sub\\tool.exe");
     Expect(!all.Matches(nested) && deep.Matches(nested), "optional recursion");
-    CRegKey settings;
-    Win(settings.Create(fixture.store, L"Settings"));
-    Win(settings.SetStringValue(L"Configuration",
-                                L"1\n0123456789abcdef0123456789abcdef\n<rules><rule group=\"A &amp; B\" "
-                                L"path=\"C:\\Apps\\*.exe\" note=\"v1\" recursive=\"false\" /></rules>"));
-    InitializeStore(root, fixture.store);
+    InitializeStore(root);
     auto cfg = Load(root);
-    Expect(cfg.rules.size() == 1 && cfg.rules[0].group == L"A & B", "reads managed-format configuration");
-    InitializeStore(root, nullptr);
-    Expect(Load(root).owner == cfg.owner && Load(root).rules.size() == 1, "existing XML wins on subsequent startup");
+    Expect(!cfg.owner.empty() && !cfg.watch && cfg.rules.empty(), "new XML starts with no rules or monitoring");
+    cfg.watch = true;
+    cfg.rules = {Pattern(L"A & B", app)};
+    Commit(root, cfg);
+    InitializeStore(root);
+    const auto reopened = Load(root);
+    Expect(reopened.owner == cfg.owner && reopened.version == cfg.version && reopened.watch &&
+           reopened.rules.size() == 1 && reopened.rules[0].group == L"A & B", "reopening preserves existing XML");
     auto independent = Join(dir, L"independent");
     Make(independent);
-    InitializeStore(independent, fixture.store, root);
+    InitializeStore(independent);
     auto fresh = Load(independent);
     Expect(!fresh.watch && fresh.rules.empty() && fresh.owner != cfg.owner, "fresh store starts unprotected and owns separate rules");
     cfg.rules = {one, all, Pattern(L"PL", OwnImage())};
@@ -245,7 +238,7 @@ void Test(bool live)
            "IPv6 covers both halves without a rejected zero prefix");
     Check(detached->put_Protocol(1));
     Expect(!CorrectScope(detached), "reject narrower ICMP-only rule");
-    auto systemPolicy = OpenFirewall();
+    auto systemPolicy = StoreFirewall(cfg);
     systemPolicy->Health();
     bool missing = false;
     try
@@ -259,7 +252,7 @@ void Test(bool live)
     Expect(missing, "read Windows Firewall without committing a rule");
     if (live)
     {
-        auto f = OpenFirewall();
+        auto f = StoreFirewall(cfg);
         try
         {
             f->Ensure(app);
@@ -268,8 +261,8 @@ void Test(bool live)
             Check(system.CoCreateInstance(__uuidof(NetFwPolicy2)));
             CComPtr<INetFwRules> rules;
             Check(system->get_Rules(&rules));
-            Text legacy = IdentityName(app);
-            Text hash = legacy.substr(legacy.rfind(L'.') + 1);
+            Text ungrouped = IdentityName(cfg.owner + L"\n" + app);
+            Text hash = ungrouped.substr(ungrouped.rfind(L'.') + 1);
             Text combined = L"ProxyLane.DirectGuard [A / B] app.exe · " + hash;
             Text changed = L"ProxyLane.DirectGuard [办公｜工具] app.exe · " + hash;
             auto installed = [&](const Text &name) {
@@ -280,22 +273,22 @@ void Test(bool live)
                 return rule && CorrectScope(rule);
             };
             f->Ensure(app, L"A / B");
-            Expect(installed(combined) && !installed(legacy), "migrate legacy block in place");
-            f = OpenFirewall();
+            Expect(installed(combined) && !installed(ungrouped), "add group to existing block");
+            f = StoreFirewall(cfg);
             f->Verify(app);
             f->Ensure(app, L"办公|工具");
             Expect(installed(changed) && !installed(combined), "change group on existing block after restart");
             f->Ensure(app, L"办公|工具");
             f->Ensure(app);
-            Expect(installed(legacy) && !installed(changed), "clear group and preserve block");
+            Expect(installed(ungrouped) && !installed(changed), "clear group and preserve block");
             f->Ensure(app, L"A / B");
-            f = OpenFirewall();
+            f = StoreFirewall(cfg);
             f->Remove(app);
             Expect(!installed(combined), "remove grouped block after restart");
         }
         catch (...)
         {
-            OpenFirewall()->Remove(app);
+            StoreFirewall(cfg)->Remove(app);
             throw;
         }
         f->Remove(app);
@@ -306,7 +299,7 @@ void Test(bool live)
             try
             {
                 f->Ensure(path);
-                OpenFirewall()->Verify(path);
+                StoreFirewall(cfg)->Verify(path);
             }
             catch (...)
             {
@@ -520,7 +513,7 @@ int wmain(int argc, wchar_t **argv)
             InitCommonControlsEx(&cc);
             State state;
             Group group(GetCurrentProcess(), argv[2]);
-            ServeGroup(group, argv[2], [&] { return std::unique_ptr<Policy>(new Fake(state)); }, [] {});
+            ServeGroup(group, argv[2], [&] { return std::unique_ptr<Policy>(new Fake(state)); });
         }
         else if (argc == 4 && !wcscmp(argv[1], L"--race-client"))
         {

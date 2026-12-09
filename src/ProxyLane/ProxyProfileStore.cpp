@@ -58,6 +58,8 @@ BOOL CProxyProfileStore::Load(CfgProxyItem& item) const
 	item.bBlockPing = !!m_ini.GetDWORD(section, _T("BlockPing"), FALSE);
 	item.dnsOpt = m_ini.GetDWORD(section, _T("dnsOpt"), PSI_DNSOPT_REMOTE);
     if (item.dnsOpt < PSI_DNSOPT_LOCAL || item.dnsOpt > PSI_DNSOPT_DOH) return FALSE;
+	item.strFakeIpRange = m_ini.GetString(section, L"FakeIPRange");
+	item.strFakeIpRange.Trim();
     // Older modes may prefill the editor; an incomplete DoH profile must not
     // silently select another resolver or bootstrap address.
     item.strDohUrl = m_ini.GetString(section, L"DohUrl",
@@ -227,6 +229,12 @@ BOOL CProxyProfileStore::Save(CfgProxyItem& item)
 		SetLastError(ERROR_INVALID_NAME);
 		return FALSE;
 	}
+	FakeIp::IPv4Pool pool;
+	if (!FakeIp::Parse((LPCWSTR)item.strFakeIpRange, pool))
+	{
+		SetLastError(ERROR_INVALID_DATA);
+		return FALSE;
+	}
 	return ConfigStorage::Update(m_ini.GetIniFileName(), [&](const CString& path) {
 	CIniFile ini; ini.SetIniFileName(path); ini.staging = true;
 	const CString section = ProfileIniSection::FromName(item.strName);
@@ -238,6 +246,9 @@ BOOL CProxyProfileStore::Save(CfgProxyItem& item)
 	if (!ini.SetDWORD(section, _T("BlockPing"), item.bBlockPing)) return false;
 	if (!ini.DeleteKeyName(section, _T("UDPAddr"))) return false;
 	if (!ini.SetDWORD(section, _T("dnsOpt"), item.dnsOpt)) return false;
+	if (!item.strFakeIpRange.IsEmpty()) {
+		if (!ini.SetString(section, L"FakeIPRange", item.strFakeIpRange)) return false;
+	} else if (!ini.DeleteKeyName(section, L"FakeIPRange")) return false;
     if (!ini.SetString(section, L"DohUrl", item.strDohUrl)) return false;
     if (!ini.SetString(section, L"DohBootstrap", item.strDohBootstrap)) return false;
 	if (!ini.SetDWORD(section, _T("RedirectPrivateDNS"), item.bRedirectPrivateDNS)) return false;

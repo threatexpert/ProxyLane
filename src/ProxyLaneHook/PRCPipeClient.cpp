@@ -252,10 +252,13 @@ BOOL CPRCPipeClient::PRCGetProxySettingsInfo(LPProxySettingsInfo lpPSI)
 	if(!ReadPipe(&hdr, sizeof(hdr)))
 		return FALSE;
 
-	if(hdr.action != PRCPD_REPLY || hdr.flag != 1 || hdr.dataSize != sizeof(*lpPSI))
+	if(hdr.action != PRCPD_REPLY || hdr.flag != 1 ||
+		(hdr.dataSize != sizeof(*lpPSI) && hdr.dataSize != PROXY_SETTINGS_PRESET_SIZE &&
+			hdr.dataSize != PROXY_SETTINGS_LEGACY_SIZE))
 	{ ::SetLastError(ERROR_INVALID_DATA); return FALSE; }
 
-	if(!ReadPipe(lpPSI, sizeof(*lpPSI)))
+	ZeroMemory(lpPSI, sizeof(*lpPSI));
+	if(!ReadPipe(lpPSI, hdr.dataSize))
 		return FALSE;
 
 	return TRUE;

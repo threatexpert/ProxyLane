@@ -66,7 +66,7 @@ static void Probe(int api, int async, bool block, bool fake = false, bool explic
         destination.sin6_scope_id = 999;
     }
     const sockaddr_in6 originalSource = source, originalDestination = destination;
-    const IPAddr target = inet_addr(block ? (fake ? "127.255.0.7" : "198.51.100.7") : "127.0.0.1");
+    const IPAddr target = inet_addr(block ? (fake ? "198.18.0.7" : "198.51.100.7") : "127.0.0.1");
     FARPROC callback = async == 2 ? reinterpret_cast<FARPROC>(Complete) : NULL;
     DWORD count;
     if (api == 0) count = IcmpSendEcho(handle, target, payload, sizeof(payload), &options, reply, sizeof(reply), 1000);

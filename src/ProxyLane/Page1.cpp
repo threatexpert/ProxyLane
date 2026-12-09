@@ -26,8 +26,8 @@
 #pragma comment(lib, "shlwapi.lib")
 
 static_assert(IDC_RADIO_DNSDOH > CSshAuthControls::ImportId ||
-    IDC_STATIC_DOH_BOOTSTRAP < CSshAuthControls::LabelId,
-    "DoH and dynamically created SSH controls share the settings dialog; IDs must not overlap");
+    IDC_EDIT_FAKEIP < CSshAuthControls::LabelId,
+    "DNS and dynamically created SSH controls share the settings dialog; IDs must not overlap");
 
 CIniFile g_ini;
 
@@ -144,6 +144,8 @@ void CPage1::DoDataExchange(CDataExchange* pDX)
     DDX_Control(pDX, IDC_STATIC_DOH_URL, m_btnDohPreset);
     DDX_Control(pDX, IDC_EDIT_DOH_URL, m_editDohUrl);
     DDX_Control(pDX, IDC_EDIT_DOH_BOOTSTRAP, m_editDohBootstrap);
+	DDX_Control(pDX, IDC_BUTTON_FAKEIP, m_btnFakeIp);
+	DDX_Control(pDX, IDC_EDIT_FAKEIP, m_editFakeIp);
 	DDX_Control(pDX, IDC_CHECK_REDIRECT_PRIVATE_DNS, m_btnRedirectPrivateDNS);
 	DDX_Control(pDX, IDC_EDIT_REDIRECT_DNS, m_editRedirectDNS);
 	DDX_Control(pDX, IDC_CHECK_HOOKCHILDPROCESS, m_btnHookChildProcess);
@@ -206,6 +208,8 @@ BEGIN_MESSAGE_MAP(CPage1, CModernDialog)
 	ON_BN_CLICKED(IDC_RADIO_DNSREMOTE, &CPage1::OnDnsSettingsChanged)
     ON_BN_CLICKED(IDC_RADIO_DNSDOH, &CPage1::OnDnsSettingsChanged)
     ON_BN_CLICKED(IDC_STATIC_DOH_URL, &CPage1::OnDohPreset)
+	ON_BN_CLICKED(IDC_BUTTON_FAKEIP, &CPage1::OnFakeIpPreset)
+	ON_EN_CHANGE(IDC_EDIT_FAKEIP, &CPage1::OnProfileFieldChanged)
     ON_EN_CHANGE(IDC_EDIT_DOH_URL, &CPage1::OnProfileFieldChanged)
     ON_EN_CHANGE(IDC_EDIT_DOH_BOOTSTRAP, &CPage1::OnProfileFieldChanged)
 	ON_BN_CLICKED(IDC_CHECK_REDIRECT_PRIVATE_DNS, &CPage1::OnDnsSettingsChanged)
@@ -244,6 +248,9 @@ BOOL CPage1::OnInitDialog()
 
     m_btnDohPreset.SetVisualStyle(CModernButton::STYLE_GHOST);
     m_btnDohPreset.SetBackdropColor(RGB(255, 255, 255));
+	m_btnFakeIp.SetVisualStyle(CModernButton::STYLE_GHOST);
+	m_btnFakeIp.SetBackdropColor(RGB(255, 255, 255));
+	m_editFakeIp.SendMessage(EM_SETCUEBANNER, TRUE, (LPARAM)FakeIp::DefaultText);
     m_editDohUrl.SendMessage(EM_SETCUEBANNER, TRUE, (LPARAM)L"https://dns.google/dns-query");
     m_editDohBootstrap.SendMessage(EM_SETCUEBANNER, TRUE,
         (LPARAM)(LPCWSTR)Localization::Get(L"page1.doh_bootstrap"));
@@ -649,7 +656,9 @@ void CPage1::LayoutSettingsPage()
                 if (left > innerX && left + w > innerX + innerW) { row += rowH; left = innerX; }
                 place(id, left, row, w, checkH); left += w + S(12);
             }
+            const CPoint end(left, row);
             row += rowH;
+            return end;
         };
         flow({IDC_CHECK_HOOKTCP, IDC_CHECK_HOOK_UDP, IDC_CHECK_HOOKCHILDPROCESS}, 44, innerX);
         flow({IDC_CHECK_BLOCKUDP, IDC_CHECK_BLOCK_IPV6, IDC_CHECK_BLOCK_PING}, 44, innerX);
@@ -657,9 +666,19 @@ void CPage1::LayoutSettingsPage()
         place(IDC_STATIC_DNS_LABEL, innerX, row + S(4), dnsLabelW, labelH);
         const int dnsOptionsW = textWidth(IDC_RADIO_DNSLOCAL) + textWidth(IDC_RADIO_DNSREMOTE)
             + textWidth(IDC_RADIO_DNSDOH) + S(24 * 3 + 12 * 2);
+        const int fakeButtonW = textWidth(IDC_BUTTON_FAKEIP) + S(12);
+        const int fakeFieldW = min(S(120), max(0, innerW - fakeButtonW - gapX));
+        const int fakeGroupW = fakeButtonW + gapX + fakeFieldW;
         int dnsLeft = innerX + dnsLabelW;
-        if (dnsLabelW + dnsOptionsW > innerW) { row += rowH; dnsLeft = innerX; }
-        flow({IDC_RADIO_DNSLOCAL, IDC_RADIO_DNSREMOTE, IDC_RADIO_DNSDOH}, 24, dnsLeft);
+        if (dnsLabelW + dnsOptionsW + S(12) + fakeGroupW > innerW) { row += rowH; dnsLeft = innerX; }
+        CPoint fakeIp = flow({IDC_RADIO_DNSLOCAL, IDC_RADIO_DNSREMOTE, IDC_RADIO_DNSDOH}, 24, dnsLeft);
+        if (fakeIp.x + fakeGroupW > innerX + innerW) {
+            fakeIp = CPoint(innerX, row);
+            row += rowH;
+        }
+        const int fakeIpY = fakeIp.y + (checkH - fieldH) / 2;
+        place(IDC_BUTTON_FAKEIP, fakeIp.x, fakeIpY, fakeButtonW, fieldH);
+        place(IDC_EDIT_FAKEIP, fakeIp.x + fakeButtonW + gapX, fakeIpY, fakeFieldW, fieldH);
         const int redirectW = min(innerW, textWidth(IDC_CHECK_REDIRECT_PRIVATE_DNS) + S(44));
         place(IDC_CHECK_REDIRECT_PRIVATE_DNS, innerX, row, redirectW, checkH);
         if (innerW - redirectW - S(12) < S(120)) {
@@ -914,6 +933,10 @@ BOOL CPage1::GetProxySettingsFromUi(LPProxySettingsInfo lpPSI)
 	psi.bBlockPing = m_btnBlockPing.GetCheck() == BST_CHECKED;
 	psi.bHookCreateProcess = m_btnHookChildProcess.GetCheck();
 	psi.nDNSOption = m_btnDNSDoh.GetCheck() ? PSI_DNSOPT_DOH : m_btnDNSLocal.GetCheck() ? PSI_DNSOPT_LOCAL : PSI_DNSOPT_REMOTE;
+	if (!FakeIp::Parse((LPCWSTR)GetFakeIpRange(), psi.fakeIpPool))
+		return FALSE;
+	psi.bLoopbackFakeIP = psi.fakeIpPool.network == FakeIp::LoopbackPool.network &&
+		psi.fakeIpPool.hostMask == FakeIp::LoopbackPool.hostMask;
 	psi.bHookLanIP = m_bHookLanIP;
 	psi.bDisableLLMNR = m_bDisableLLMNR;
 	psi.bDisableMDNS = m_bDisableMDNS;
@@ -922,9 +945,8 @@ BOOL CPage1::GetProxySettingsFromUi(LPProxySettingsInfo lpPSI)
 	psi.redirectDNSAddr.Clear();
 	CString redirectDNS;
 	m_editRedirectDNS.GetWindowText(redirectDNS);
-	CStringA redirectDNSA(redirectDNS);
-	if (!psi.redirectDNSAddr.SetIP(redirectDNSA) ||
-		!DnsRedirectPolicy::IsValidPublicResolver(psi.redirectDNSAddr))
+	redirectDNS.Trim();
+	if (!DnsRedirectPolicy::SetPublicResolver(psi.redirectDNSAddr, CStringA(redirectDNS)))
 	{
 		psi.bRedirectPrivateDNS = FALSE;
 		psi.redirectDNSAddr.Clear();
@@ -1302,6 +1324,35 @@ void CPage1::OnDohPreset()
     OnProfileFieldChanged();
 }
 
+CString CPage1::GetFakeIpRange() const
+{
+	CString range;
+	m_editFakeIp.GetWindowText(range);
+	range.Trim();
+	if (range == FakeIp::DefaultText) range.Empty();
+	return range;
+}
+
+void CPage1::OnFakeIpPreset()
+{
+	CModernPopupMenu menu;
+	if (!menu.CreatePopupMenu()) return;
+	const CString range = GetFakeIpRange();
+	menu.AppendMenu(MF_STRING | (range.IsEmpty() ? MF_CHECKED : MF_UNCHECKED), 1,
+		Localization::Get(L"page1.fake_ip_default"));
+	menu.AppendMenu(MF_STRING | (range == FakeIp::LoopbackText ? MF_CHECKED : MF_UNCHECKED), 2,
+		FakeIp::LoopbackText);
+	CRect anchor;
+	m_btnFakeIp.GetWindowRect(&anchor);
+	const UINT selected = menu.TrackPopupMenu(TPM_RETURNCMD | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+		anchor.left, anchor.bottom, this);
+	if (!selected) return;
+	const LPCWSTR preset = selected == 2 ? FakeIp::LoopbackText : L"";
+	CString current;
+	m_editFakeIp.GetWindowText(current);
+	if (current != preset) m_editFakeIp.SetWindowText(preset);
+}
+
 void CPage1::OnDnsSettingsChanged()
 {
 	UpdateDnsRedirectEnable();
@@ -1337,37 +1388,39 @@ void CPage1::UpdateDnsRedirectEnable()
 {
     m_btnDNSDoh.EnableWindow(ProxySupportsOptionalModules());
 	const BOOL remote = m_btnDNSRemote.GetCheck() == BST_CHECKED;
+	const BOOL fakeIp = remote || m_btnDNSDoh.GetCheck() == BST_CHECKED;
+	m_btnFakeIp.EnableWindow(fakeIp);
+	m_editFakeIp.EnableWindow(fakeIp);
 	m_btnRedirectPrivateDNS.EnableWindow(remote);
 	m_editRedirectDNS.EnableWindow(remote &&
 		m_btnRedirectPrivateDNS.GetCheck() == BST_CHECKED);
 }
 
-BOOL CPage1::ValidateDnsRedirectSettings(BOOL showError)
+BOOL CPage1::ValidateDnsSettings(BOOL showError, CString* failureReason)
 {
-    if (m_btnDNSDoh.GetCheck() == BST_CHECKED) {
-        ProxyInfo proxy; ProxyChain chain;
-        if (GetRoute(&proxy, &chain)) return TRUE;
-        if (showError) MessageBox(SettingsValidationMessage(), Localization::Get(L"status.invalid_config"), MB_ICONERROR);
-        return FALSE;
-    }
-	if (m_btnDNSRemote.GetCheck() != BST_CHECKED ||
-		m_btnRedirectPrivateDNS.GetCheck() != BST_CHECKED)
-		return TRUE;
-
-	CString resolver;
-	m_editRedirectDNS.GetWindowText(resolver);
-	resolver.Trim();
-	CStringA resolverA(resolver);
-	_SockAddr address;
-	address.Clear();
-	if (address.SetIP(resolverA) &&
-		DnsRedirectPolicy::IsValidPublicResolver(address))
-		return TRUE;
-
-	if (showError)
-	{
-		MessageBox(Localization::Get(_T("profile.invalid_redirect_dns")),
-			Localization::Get(_T("status.invalid_config")), MB_ICONERROR);
+	CString message;
+	FakeIp::IPv4Pool pool;
+	const bool invalidFakeIp = !FakeIp::Parse((LPCWSTR)GetFakeIpRange(), pool);
+	if (invalidFakeIp) {
+		message = Localization::Get(L"profile.invalid_fake_ip");
+	} else if (m_btnDNSDoh.GetCheck() == BST_CHECKED) {
+		ProxyInfo proxy; ProxyChain chain;
+		if (!GetRoute(&proxy, &chain)) message = SettingsValidationMessage();
+	} else if (m_btnDNSRemote.GetCheck() == BST_CHECKED &&
+		m_btnRedirectPrivateDNS.GetCheck() == BST_CHECKED) {
+		CString resolver;
+		m_editRedirectDNS.GetWindowText(resolver);
+		resolver.Trim();
+		_SockAddr address;
+		if (!DnsRedirectPolicy::SetPublicResolver(address, CStringA(resolver)))
+			message = Localization::Get(L"profile.invalid_redirect_dns");
+	}
+	if (message.IsEmpty()) return TRUE;
+	if (failureReason) *failureReason = message;
+	if (showError) {
+		MessageBox(message, Localization::Get(L"status.invalid_config"), MB_ICONERROR);
+		if (invalidFakeIp && m_editFakeIp.IsWindowEnabled() && m_editFakeIp.IsWindowVisible())
+			m_editFakeIp.SetFocus();
 	}
 	return FALSE;
 }
@@ -1429,7 +1482,7 @@ BOOL CPage1::SaveCurrentProfile(LPCTSTR profileName)
 			Localization::Get(_T("profile.save_failed_title")), MB_ICONERROR);
 		return FALSE;
 	}
-	if (!ValidateDnsRedirectSettings(TRUE))
+	if (!ValidateDnsSettings(TRUE))
 		return FALSE;
 
 	UIGetCfg(&item);
@@ -1524,11 +1577,8 @@ BOOL CPage1::StartProxy(BOOL showErrors, CString* failureReason)
 				Localization::Get(_T("proxy.start_failed_title")), MB_ICONERROR);
 		return FALSE;
 	}
-	if (!ValidateDnsRedirectSettings(showErrors))
-	{
-		if (failureReason) *failureReason = Localization::Get(L"profile.invalid_redirect_dns");
+	if (!ValidateDnsSettings(showErrors, failureReason))
 		return FALSE;
-	}
 
 	CMainTab *pParent = g_MainTab;
 	CPage2 *pPage2 = pParent->GetPage2();
@@ -1639,7 +1689,7 @@ BOOL CPage1::ApplyRuntimeSettings()
 			Localization::Get(_T("apply.failed_title")), MB_ICONERROR);
 		return FALSE;
 	}
-	if (!ValidateDnsRedirectSettings(TRUE))
+	if (!ValidateDnsSettings(TRUE))
 		return FALSE;
 
 	if (!GetProxySettingsFromUi(&runtimeSettings))
@@ -2434,6 +2484,7 @@ void CPage1::OnCfgoptDelete()
 void CPage1::UILoadCfg( CfgProxyItem *item )
 {
 	m_loadingProfile = TRUE;
+	m_editFakeIp.SetWindowText(item ? (LPCWSTR)item->strFakeIpRange : L"");
 	m_chainMode = item ? item->bChain : FALSE;
     m_sshAuth.Load(item ? &item->pi : NULL);
 	if (item == NULL)
@@ -2562,6 +2613,7 @@ void CPage1::UIGetCfg( CfgProxyItem *item )
 	item->bBlockPing = m_btnBlockPing.GetCheck() == BST_CHECKED;
 	item->bHookChildProcess = m_btnHookChildProcess.GetCheck() == BST_CHECKED;
 	item->dnsOpt = m_btnDNSDoh.GetCheck() ? PSI_DNSOPT_DOH : m_btnDNSLocal.GetCheck() ? PSI_DNSOPT_LOCAL : PSI_DNSOPT_REMOTE;
+	item->strFakeIpRange = GetFakeIpRange();
     m_editDohUrl.GetWindowText(item->strDohUrl); item->strDohUrl.Trim();
     m_editDohBootstrap.GetWindowText(item->strDohBootstrap); item->strDohBootstrap.Trim();
 	item->bRedirectPrivateDNS =
@@ -2635,7 +2687,7 @@ void CPage1::ShowTab(int nTab)
 		IDC_CHECK_HOOKTCP, IDC_CHECK_HOOK_UDP, IDC_CHECK_HOOKCHILDPROCESS, IDC_CHECK_BLOCKUDP,
 		IDC_CHECK_BLOCK_IPV6, IDC_CHECK_BLOCK_PING,
 		IDC_RADIO_DNSLOCAL, IDC_RADIO_DNSREMOTE, IDC_RADIO_DNSDOH, IDC_STATIC_GROUP_OTHER, IDC_STATIC_DNS_LABEL,
-        IDC_STATIC_DOH_URL, IDC_EDIT_DOH_URL, IDC_EDIT_DOH_BOOTSTRAP,
+        IDC_STATIC_DOH_URL, IDC_EDIT_DOH_URL, IDC_EDIT_DOH_BOOTSTRAP, IDC_BUTTON_FAKEIP, IDC_EDIT_FAKEIP,
 		IDC_CHECK_REDIRECT_PRIVATE_DNS, IDC_EDIT_REDIRECT_DNS };
 	static const int idsChild[] = {
 		IDC_EDIT_CHILDFILTER, IDC_RADIO_CHILDFILTER_EXCLUDE, IDC_RADIO_CHILDFILTER_INCLUDE,

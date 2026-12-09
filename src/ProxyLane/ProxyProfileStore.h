@@ -21,6 +21,7 @@ struct CfgProxyItem
 	BOOL bBlockPing = FALSE;
 	BOOL bHookChildProcess;
 	int dnsOpt;
+	CString strFakeIpRange;
     CString strDohUrl;
     CString strDohBootstrap;
 	BOOL bRedirectPrivateDNS;

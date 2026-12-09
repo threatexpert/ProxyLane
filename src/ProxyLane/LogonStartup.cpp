@@ -103,6 +103,9 @@ CString LogonStartup::ProfileProblem(const CString& configPath, const CString& p
             if (bytes <= 0 || bytes >= sizeof(item.pi.strTransportPsk.szbuf)) return Localization::Get(L"profile.psk_required");
         }
     }
+    FakeIp::IPv4Pool pool;
+    if (!FakeIp::Parse((LPCWSTR)item.strFakeIpRange, pool))
+        return Localization::Get(L"profile.invalid_fake_ip");
     if (item.dnsOpt == PSI_DNSOPT_DOH) {
         if (!ProxySupportsOptionalModules()) return Localization::Get(L"profile.doh_unavailable");
         if (!item.bChain && item.pi.GetProxyType() == PROXYTYPE_NOPROXY) return Localization::Get(L"profile.doh_requires_proxy");
@@ -111,8 +114,7 @@ CString LogonStartup::ProfileProblem(const CString& configPath, const CString& p
             return Localization::Get(L"profile.invalid_doh");
     } else if (item.dnsOpt == PSI_DNSOPT_REMOTE && item.bRedirectPrivateDNS) {
         _SockAddr address;
-        address.Clear();
-        if (!address.SetIP(CStringA(item.strRedirectDNS.Trim())) || !DnsRedirectPolicy::IsValidPublicResolver(address))
+        if (!DnsRedirectPolicy::SetPublicResolver(address, CStringA(item.strRedirectDNS.Trim())))
             return Localization::Get(L"profile.invalid_redirect_dns");
     }
     return CString();

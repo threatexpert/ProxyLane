@@ -230,6 +230,7 @@ void Localization::ApplyDialog(CWnd* dialog, UINT dialogId)
 		{ IDC_STATIC_DNS_LABEL, _T("page1.dns") },
 		{ IDC_RADIO_DNSLOCAL, _T("page1.dns_local") }, { IDC_RADIO_DNSREMOTE, _T("page1.dns_remote") },
         { IDC_RADIO_DNSDOH, L"page1.dns_doh" },
+        { IDC_BUTTON_FAKEIP, L"page1.fake_ip" },
         { IDC_STATIC_DOH_URL, L"page1.doh_url" },
 		{ IDC_CHECK_REDIRECT_PRIVATE_DNS, _T("page1.redirect_private_dns") },
 		{ IDC_STATIC_CHILDFILTER_GROUP, _T("page1.child_group") }, { IDC_RADIO_CHILDFILTER_EXCLUDE, _T("page1.child_exclude") },

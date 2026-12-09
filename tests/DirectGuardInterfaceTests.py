@@ -431,7 +431,7 @@ def check_entry(root):
         (folder / "portable.flag").touch()
         (folder / "ProxyLane.ini").write_text("[options]\nlanguage=en-US\n", encoding="utf-16")
         (folder / "ProxyLane.DirectGuard.xml").write_text(
-            '<rules id="' + 'a' * 32 + '" watch="false" legacy="false"/>', encoding="utf-8")
+            '<rules id="' + 'a' * 32 + '" watch="false"/>', encoding="utf-8")
         state = folder / "ProxyLane.DirectGuard.state" / os.environ["COMPUTERNAME"]
         state.mkdir(parents=True)
         (state / "status").write_text("1\n3\n0\n3\n0\n\n", encoding="utf-8")

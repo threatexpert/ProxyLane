@@ -81,18 +81,13 @@ static BOOL NormalizeSocketAddress(const SOCKADDR *address, int addressLength,
 	return TRUE;
 }
 
-BOOL CHookWinsock::IsUdpAllowedLoopback(const _SockAddr& address)
+BOOL CHookWinsock::ShouldHandleUdpDestination(const SOCKADDR* destination, int length)
 {
-	// Dummy DNS addresses represent remote hosts, even inside 127.0.0.0/8.
-	return address.IsLoopback() &&
-		!(address.IsIPv4() && m_DummyDNS.IsDummyIP(address.GetdwIP())) &&
-		!(address.IsIPv6() && m_DummyDNS.IsDummyIPv6(address.GetAddr6()));
-}
-
-BOOL CHookWinsock::IsDohDnsRequest(const SOCKADDR* destination, int length)
-{
-    _SockAddr address;
-    return NormalizeSocketAddress(destination, length, &address) && IsDohDnsDestination(address);
+	if (m_psi.bHookUDP)
+		return TRUE;
+	_SockAddr address;
+	return NormalizeSocketAddress(destination, length, &address) &&
+		(IsDohDnsDestination(address) || IsFakeIpDnsDestination(address));
 }
 
 BOOL CHookWinsock::IsUdpLoopbackDestination(SOCKET socketHandle,
@@ -101,7 +96,7 @@ BOOL CHookWinsock::IsUdpLoopbackDestination(SOCKET socketHandle,
 	_SockAddr normalized;
 	if (destination)
 		return NormalizeSocketAddress(destination, destinationLength,
-			&normalized) && IsUdpAllowedLoopback(normalized);
+			&normalized) && IsUnreservedLoopback(normalized);
 
 	SOCKADDR_STORAGE peer;
 	ZeroMemory(&peer, sizeof(peer));
@@ -110,7 +105,7 @@ BOOL CHookWinsock::IsUdpLoopbackDestination(SOCKET socketHandle,
 		&peerLength) == SOCKET_ERROR)
 		return FALSE;
 	return NormalizeSocketAddress(reinterpret_cast<SOCKADDR *>(&peer),
-		peerLength, &normalized) && IsUdpAllowedLoopback(normalized);
+		peerLength, &normalized) && IsUnreservedLoopback(normalized);
 }
 
 static BOOL GetSocketDestination(SOCKET socketHandle,
@@ -456,6 +451,15 @@ BOOL CHookWinsock::EnableHook()
 		PRCPipeClient.Connect(m_szPRCPipeName);
 		return ReportHookFailure(&PRCPipeClient);
 	}
+	FakeIp::IPv4Pool fakeIpPool = m_psi.fakeIpPool;
+	if (!fakeIpPool.network && !fakeIpPool.hostMask)
+		fakeIpPool = m_psi.bLoopbackFakeIP ? FakeIp::LoopbackPool : FakeIp::DefaultPool;
+	if (!fakeIpPool.IsValid())
+	{
+		SetHookFailure(ERROR_INVALID_DATA, "read-fake-ip-pool", "PRC", "PRCGetProxySettingsInfo");
+		return ReportHookFailure(&PRCPipeClient);
+	}
+	m_DummyDNS.SetIPv4Pool(fakeIpPool);
 
 	PRCINFO startupInfo;
 	bool quicPolicy=false;
@@ -712,6 +716,11 @@ hostent* WSAAPI CHookWinsock::inhook_gethostbyname(const char* name)
 	if (name && HackDNS(name))
 	{
 		DWORD dummyIP = m_DummyDNS.GetDummyIP(name);
+		if (!dummyIP)
+		{
+			WSASetLastError(WSAENOBUFS);
+			return NULL;
+		}
 
 		return m_DummyDNS.GetHostent(dummyIP);
 	}
@@ -729,6 +738,8 @@ HANDLE WSAAPI CHookWinsock::inhook_WSAAsyncGetHostByName(HWND hWnd, unsigned int
 	if (name && HackDNS(name))
 	{
 		HANDLE hDummy = m_DummyDNS.GetDummyHandle(name, buf, buflen);
+		if (!hDummy)
+			return NULL;
 		::PostMessage(hWnd, wMsg, (WPARAM)hDummy, 0);
 		return hDummy;
 	}
@@ -762,14 +773,14 @@ int WSAAPI CHookWinsock::inhook_getaddrinfo(IN const char FAR * nodename, IN con
 			return WSAEAFNOSUPPORT;
 		}
 
-		DWORD dummyIP = m_DummyDNS.GetDummyIP(nodename);
-		IN6_ADDR dummyIPv6 = m_DummyDNS.GetDummyIPv6(nodename);
-		// 		CHAR szIP[64];
-		// 		const BYTE* pucIP = (BYTE*)&dummyIP;
-		// 
-		// 		sprintf(szIP, "%u.%u.%u.%u", pucIP[0], pucIP[1], pucIP[2], pucIP[3]);
-		// 
-		// 		ret = pFunc(szIP, servname, hints, res);
+		IN6_ADDR dummyIPv6;
+		DWORD dummyIP = m_DummyDNS.GetDummyIP(nodename, &dummyIPv6);
+		if (!dummyIP)
+		{
+			if (res)
+				*res = NULL;
+			return WSAENOBUFS;
+		}
 
 		struct addrinfo ipv4Hints;
 		const struct addrinfo *effectiveHints = hints;
@@ -875,8 +886,16 @@ struct timeval *timeout,
 		if (lpOverlapped)
 			ATLTRACE("inhook_GetAddrInfoEx Overlapped completed synchronously\r\n");
 
-		DWORD dummyIP = m_DummyDNS.GetDummyIP(nodename);
-		IN6_ADDR dummyIPv6 = m_DummyDNS.GetDummyIPv6(nodename);
+		IN6_ADDR dummyIPv6;
+		DWORD dummyIP = m_DummyDNS.GetDummyIP(nodename, &dummyIPv6);
+		if (!dummyIP)
+		{
+			if (ppResult)
+				*ppResult = NULL;
+			if (lpHandle)
+				*lpHandle = NULL;
+			return WSAENOBUFS;
+		}
 
 		// GetAddrInfoExW may complete synchronously even when the caller supplies
 		// an OVERLAPPED. Returning 0 with ppResult populated is the documented
@@ -983,8 +1002,14 @@ int WSAAPI CHookWinsock::inhook_GetAddrInfoW(
 			return WSAEAFNOSUPPORT;
 		}
 
-		DWORD dummyIP = m_DummyDNS.GetDummyIP(nodename);
-		IN6_ADDR dummyIPv6 = m_DummyDNS.GetDummyIPv6(nodename);
+		IN6_ADDR dummyIPv6;
+		DWORD dummyIP = m_DummyDNS.GetDummyIP(nodename, &dummyIPv6);
+		if (!dummyIP)
+		{
+			if (ppResult)
+				*ppResult = NULL;
+			return WSAENOBUFS;
+		}
 
 		ADDRINFOW ipv4Hints;
 		const ADDRINFOW *effectiveHints = pHints;
@@ -1058,7 +1083,7 @@ CHookWinsock::inhook_connect(SOCKET s, const struct sockaddr FAR * name, int nam
 	int socketTypeLength = sizeof(socketType);
 	if (m_psi.bBlockUDP &&
 		getsockopt(s, SOL_SOCKET, SO_TYPE, (char*)&socketType, &socketTypeLength) == 0 &&
-		socketType == SOCK_DGRAM && !IsUdpAllowedLoopback(addrname))
+		socketType == SOCK_DGRAM && !IsUnreservedLoopback(addrname))
 	{
 		LogBlockedUDP(s, name, namelen);
 		WSASetLastError(WSAEACCES);
@@ -1116,7 +1141,7 @@ CHookWinsock::inhook_WSAConnect(SOCKET s, const struct sockaddr* name, int namel
 	int socketTypeLength = sizeof(socketType);
 	if (m_psi.bBlockUDP &&
 		getsockopt(s, SOL_SOCKET, SO_TYPE, (char*)&socketType, &socketTypeLength) == 0 &&
-		socketType == SOCK_DGRAM && !IsUdpAllowedLoopback(addrname))
+		socketType == SOCK_DGRAM && !IsUnreservedLoopback(addrname))
 	{
 		LogBlockedUDP(s, name, namelen);
 		WSASetLastError(WSAEACCES);
@@ -1285,7 +1310,7 @@ INT PASCAL CHookWinsock::inhook_WSASendMsg(SOCKET s, LPWSAMSG lpMsg,
 		WSASetLastError(WSAEHOSTUNREACH);
 		return SOCKET_ERROR;
 	}
-	if (!lpMsg || (!m_psi.bHookUDP && !IsDohDnsRequest(lpMsg->name, lpMsg->namelen)))
+	if (!lpMsg || !ShouldHandleUdpDestination(lpMsg->name, lpMsg->namelen))
 		return Original_WSASendMsg(s, lpMsg, dwFlags, lpNumberOfBytesSent,
 			lpOverlapped, lpCompletionRoutine);
 	if (!lpMsg->name)
@@ -1355,6 +1380,35 @@ INT PASCAL CHookWinsock::inhook_WSASendMsg(SOCKET s, LPWSAMSG lpMsg,
 	return result;
 }
 
+BOOL CHookWinsock::ResolveFakeDestination(PRCClient& client)
+{
+	const _SockAddr& address = client.dstAddr;
+	if (IsDummyIPv4Destination(address))
+	{
+		const bool dns = address.GetPort() == 53;
+		if (dns)
+		{
+			client.routingFlags |= PRC_CLIENT_FLAG_FAKEIP_DNS;
+			// Match DoH routing by the resolver endpoint, even if that IP was
+			// independently assigned to a business hostname in this process.
+			if (m_psi.nDNSOption == PSI_DNSOPT_DOH)
+			{
+				client.routingFlags |= PRC_CLIENT_FLAG_FAKEIP_DOH;
+				return TRUE;
+			}
+		}
+		if (m_DummyDNS.GetHostByIP(address.GetdwIP(), client.szDomainName,
+			sizeof(client.szDomainName)) || !dns || m_psi.bRedirectPrivateDNS)
+			return TRUE;
+		WSASetLastError(WSAEHOSTUNREACH);
+		return FALSE;
+	}
+	if (address.IsIPv6() && m_DummyDNS.IsDummyIPv6(address.GetAddr6()))
+		m_DummyDNS.GetHostByIPv6(address.GetAddr6(), client.szDomainName,
+			sizeof(client.szDomainName));
+	return TRUE;
+}
+
 HookDecision CHookWinsock::HackConnect(SOCKET s, _SockAddr &addrname)
 {
 	//check SO_REUSEADDR?
@@ -1377,19 +1431,18 @@ HookDecision CHookWinsock::HackConnect(SOCKET s, _SockAddr &addrname)
 		WSASetLastError(WSAEHOSTUNREACH);
 		return HOOK_FAILED;
 	}
-	if (nSockType == SOCK_DGRAM && !m_psi.bHookUDP && !IsDohDnsDestination(addrname))
+	const BOOL proxySocketType = nSockType == SOCK_DGRAM ? m_psi.bHookUDP : m_psi.bHookTCP;
+	if (!proxySocketType && !IsDohDnsDestination(addrname))
+	{
+		if (IsFakeIpDnsDestination(addrname))
+		{
+			WSASetLastError(WSAEHOSTUNREACH);
+			return HOOK_FAILED;
+		}
 		return HOOK_BYPASS;
-	if (nSockType == SOCK_STREAM && !m_psi.bHookTCP && !IsDohDnsDestination(addrname))
-		return HOOK_BYPASS;
+	}
 
-	// 127.255.0.0/16 is ProxyLane's IPv4 dummy-DNS range.  It is part of
-	// 127.0.0.0/8, but it must reach the PRC so the original hostname can be
-	// recovered.  Only genuine loopback destinations bypass interception.
-	const BOOL isDummyDestination =
-		(addrname.IsIPv4() && m_DummyDNS.IsDummyIP(addrname.GetdwIP())) ||
-		(addrname.IsIPv6() &&
-			m_DummyDNS.IsDummyIPv6(addrname.GetAddr6()));
-	if (addrname.IsLoopback() && !isDummyDestination)
+	if (IsUnreservedLoopback(addrname))
 		return HOOK_BYPASS;
 
 	_SockAddr srcAddr;
@@ -1419,22 +1472,8 @@ HookDecision CHookWinsock::HackConnect(SOCKET s, _SockAddr &addrname)
 	prcc.srcAddr = srcAddr;
 	prcc.dstAddr = addrname;
 
-	//如果该地址是通过dummyDNS取得的话，在这里查询得到原请求域名
-	if (m_DummyDNS.IsDummyIP(addrname.GetdwIP()))
-	{
-		if (!m_DummyDNS.GetHostByIP(addrname.GetdwIP(), prcc.szDomainName, sizeof(prcc.szDomainName)))
-		{
-			//?
-		}
-
-	}
-	else if (addrname.IsIPv6() &&
-		m_DummyDNS.IsDummyIPv6(addrname.GetAddr6()))
-	{
-		m_DummyDNS.GetHostByIPv6(addrname.GetAddr6(), prcc.szDomainName,
-			sizeof(prcc.szDomainName));
-	}
-
+	if (!ResolveFakeDestination(prcc))
+		return HOOK_FAILED;
 
 	CScopedCriticalSection pipeLock(&m_RequestPipeLock);
 	if (!EnsureRequestPipe())
@@ -1680,7 +1719,7 @@ BOOL CHookWinsock::PrepareUdpSend(SOCKET s, const SOCKADDR* destination, int len
 		WSASetLastError(WSAEHOSTUNREACH);
 		return FALSE;
 	}
-	if (!m_psi.bHookUDP && !IsDohDnsRequest(destination, length))
+	if (!ShouldHandleUdpDestination(destination, length))
 		return TRUE;
 	// sendto's signed negative length must reach its original API unchanged,
 	// after the existing blocking-policy checks and before any route setup.
@@ -1737,7 +1776,14 @@ HookDecision CHookWinsock::HackSendTo(SOCKET s, _SockAddr &addrname,
 	LPPRCClient lpC, size_t *maxPayload)
 {
 	if (!m_psi.bHookUDP && !IsDohDnsDestination(addrname))
+	{
+		if (IsFakeIpDnsDestination(addrname))
+		{
+			WSASetLastError(WSAEHOSTUNREACH);
+			return HOOK_FAILED;
+		}
 		return HOOK_BYPASS;
+	}
 
 	int nSockType;
 	int nTypeLen = sizeof(nSockType);
@@ -1747,9 +1793,7 @@ HookDecision CHookWinsock::HackSendTo(SOCKET s, _SockAddr &addrname,
 	if (nSockType != SOCK_DGRAM)
 		return HOOK_BYPASS;
 
-	// Match HackConnect: genuine loopback stays local regardless of LAN
-	// interception; dummy DNS addresses must still resolve through the PRC.
-	if (IsUdpAllowedLoopback(addrname))
+	if (IsUnreservedLoopback(addrname))
 		return HOOK_BYPASS;
 
 	// getpeername on a connected proxied UDP socket intentionally exposes
@@ -1784,21 +1828,8 @@ HookDecision CHookWinsock::HackSendTo(SOCKET s, _SockAddr &addrname,
 	prcc.srcAddr = srcAddr;
 	prcc.dstAddr = addrname;
 
-	//如果该地址是通过dummyDNS取得的话，在这里查询得到原请求域名
-	if (m_DummyDNS.IsDummyIP(addrname.GetdwIP()))
-	{
-		if (!m_DummyDNS.GetHostByIP(addrname.GetdwIP(), prcc.szDomainName, sizeof(prcc.szDomainName)))
-		{
-			//?
-		}
-
-	}
-	else if (addrname.IsIPv6() &&
-		m_DummyDNS.IsDummyIPv6(addrname.GetAddr6()))
-	{
-		m_DummyDNS.GetHostByIPv6(addrname.GetAddr6(), prcc.szDomainName,
-			sizeof(prcc.szDomainName));
-	}
+	if (!ResolveFakeDestination(prcc))
+		return HOOK_FAILED;
 
 	//如果已经hacked 则函数会设置prcc.udpAddr， 即处理转发udp的服务地址
 	if (m_HackedSocket.IsUDPReqHacked(&prcc))

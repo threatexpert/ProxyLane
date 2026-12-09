@@ -153,6 +153,8 @@ BEGIN
     CONTROL         "",IDC_RADIO_DNSLOCAL,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,88,217,55,12
     CONTROL         "",IDC_RADIO_DNSREMOTE,"Button",BS_AUTORADIOBUTTON,153,217,64,12
     CONTROL         "",IDC_RADIO_DNSDOH,"Button",BS_AUTORADIOBUTTON,18,251,240,12
+    CONTROL         "",IDC_BUTTON_FAKEIP,"Button",BS_OWNERDRAW | WS_TABSTOP,190,251,46,16
+    EDITTEXT        IDC_EDIT_FAKEIP,238,251,90,16,ES_AUTOHSCROLL
     CONTROL         "",IDC_CHECK_REDIRECT_PRIVATE_DNS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,18,234,174,12
     EDITTEXT        IDC_EDIT_REDIRECT_DNS,198,232,78,16,ES_AUTOHSCROLL
     CONTROL         "",IDC_STATIC_DOH_URL,"Button",BS_OWNERDRAW | WS_TABSTOP,18,268,65,16
@@ -310,8 +312,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,6,0,0
- PRODUCTVERSION 1,6,0,0
+ FILEVERSION 1,6,1,0
+ PRODUCTVERSION 1,6,1,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -327,11 +329,11 @@ BEGIN
         BLOCK "080404b0"
         BEGIN
             VALUE "FileDescription", "ProxyLane"
-            VALUE "FileVersion", "1.6.0.0"
+            VALUE "FileVersion", "1.6.1.0"
             VALUE "InternalName", "ProxyLane"
             VALUE "LegalCopyright", "Copyright (C) 2026 ProxyLane contributors"
             VALUE "ProductName", "ProxyLane"
-            VALUE "ProductVersion", "1.6.0.0"
+            VALUE "ProductVersion", "1.6.1.0"
         END
     END
     BLOCK "VarFileInfo"

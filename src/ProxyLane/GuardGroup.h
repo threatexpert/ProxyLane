@@ -41,5 +41,5 @@ public:
     bool Retry(bool &edit);
 };
 
-void ServeGroup(const Group &group, const Text &root, OpenPolicy open, const std::function<void()> &initialize);
+void ServeGroup(const Group &group, const Text &root, OpenPolicy open);
 }
