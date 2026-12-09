@@ -36,7 +36,7 @@ protected:
  bool m_checkingNpcap = false;
  afx_msg void OnNpcapAuthorize();
  afx_msg void OnNpcapWebsite();
- CStatic m_rowDividers[3];
+ CStatic m_rowDividers[4];
  afx_msg void OnDrawItem(int id, LPDRAWITEMSTRUCT item);
  CStatic m_guardTitle, m_guardDetail;
  CStatic m_logonTitle, m_logonSubtitle;

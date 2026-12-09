@@ -18,7 +18,7 @@ IMPLEMENT_DYNAMIC(CPage5, CModernDialog)
 namespace
 {
 	enum { LogonProfileId = 0x2533, LogonPathId, LogonDetailId, LogonTitleId, LogonSubtitleId, GuardTitleId, GuardDetailId,
-        StorageDividerId, StartupDividerId, GuardDividerId };
+        StorageDividerId, StartupDividerId, GuardDividerId, NpcapDividerId };
     enum { NpcapTitleId = 0x2561, NpcapStatusId = 0x2563, NpcapAuthorizeId, NpcapWebsiteId };
 
 	LPCTSTR kProjectUrl = _T("https://github.com/threatexpert/ProxyLane");
@@ -334,7 +334,7 @@ void CPage5::OnUpdateLink(NMHDR*, LRESULT* result)
 
 void CPage5::OnDrawItem(int id, LPDRAWITEMSTRUCT item)
 {
- if (id >= StorageDividerId && id <= GuardDividerId) {
+ if (id >= StorageDividerId && id <= NpcapDividerId) {
   CDC::FromHandle(item->hDC)->FillSolidRect(&item->rcItem, UiTheme::Border());
   return;
  }
@@ -517,7 +517,8 @@ void CPage5::LayoutAboutPage()
   for (UINT id : { NpcapWebsiteId, NpcapAuthorizeId })
    place(id, right - actionW, y + (npcapRowH - buttonH) / 2, actionW, buttonH);
  }
- y += npcapRowH + S(4) + gap;
+ y += npcapRowH;
+ divider(NpcapDividerId);
  place(IDC_STATIC_LANGUAGE_LABEL, x + pad, y + S(12), inner - S(190), S(20));
  place(IDC_COMBO_LANGUAGE, right - S(172), y + S(7), S(172), S(200));
  m_languageCombo.SetItemHeight(-1, S(UiTheme::ComboSelectionHeightDip));

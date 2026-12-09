@@ -17,6 +17,7 @@ from LogonStartupE2ETests import navigate
 ROOT = Path(__file__).resolve().parents[1]
 OLD_SWITCH = 0x2560
 TITLE, STATUS, AUTHORIZE, WEBSITE = 0x2561, 0x2563, 0x2564, 0x2565
+GUARD_DIVIDER, NPCAP_DIVIDER, LANGUAGE_COMBO = 0x253C, 0x253D, 1064
 OLD_PREFERENCE = 'RestoreUdpReplySource'
 
 
@@ -59,10 +60,16 @@ def check_settings(folder, expected):
             check_status()
             assert bool(USER.IsWindowVisible(USER.GetDlgItem(page, AUTHORIZE))) == (expected in ('permission', 'denied'))
             assert bool(USER.IsWindowVisible(USER.GetDlgItem(page, WEBSITE))) == (expected == 'missing')
-            if expected in ('missing', 'permission', 'denied'):
-                dpi = USER.GetDpiForWindow(main)
-                for width in (900, 674 if language == 'en-US' else 640):
-                    win32gui.SetWindowPos(main, 0, 0, 0, round(width * dpi / 96), round(650 * dpi / 96), 0x16)
+            dpi = USER.GetDpiForWindow(main)
+            for width in (900, 674 if language == 'en-US' else 640):
+                win32gui.SetWindowPos(main, 0, 0, 0, round(width * dpi / 96), round(650 * dpi / 96), 0x16)
+                divider = USER.GetDlgItem(page, NPCAP_DIVIDER)
+                assert USER.IsWindowVisible(divider), 'Missing divider between Npcap and language'
+                left, top, right, bottom = window_rect(divider)
+                guard = window_rect(USER.GetDlgItem(page, GUARD_DIVIDER))
+                assert (left, right, bottom - top) == (guard[0], guard[2], 1)
+                assert window_rect(status)[3] < top < bottom < window_rect(USER.GetDlgItem(page, LANGUAGE_COMBO))[1]
+                if expected in ('missing', 'permission', 'denied'):
                     title = window_rect(USER.GetDlgItem(page, TITLE))
                     hint = window_rect(status)
                     action = window_rect(USER.GetDlgItem(page, AUTHORIZE))
