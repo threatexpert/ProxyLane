@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 
 
 #include "structinfo.h"
@@ -269,13 +270,14 @@ class CHookWinsock
 			SOCKET s;
 			int sType;
 			ULONGLONG generation;
+			bool pendingPeerUpdate;
 		};
 		struct UDP_PAYLOAD_LIMIT
 		{
 			SOCKET s;
 			ULONGLONG generation;
 			_SockAddr destination;
-			WORD destinationPort;
+			_SockAddr relay;
 			char domain[256];
 			size_t maxPayload;
 			BOOL connected;
@@ -290,7 +292,7 @@ class CHookWinsock
 				if (it->s == s && it->sType == sType)
 					return it->generation;
 			}
-			SOCKETGEN item;
+			SOCKETGEN item = {};
 			item.s = s;
 			item.sType = sType;
 			item.generation = ++m_nextSocketGeneration;
@@ -298,6 +300,34 @@ class CHookWinsock
 				item.generation = ++m_nextSocketGeneration;
 			m_socketGenerations.push_back(item);
 			return item.generation;
+		}
+
+		bool HasUdpGeneration(SOCKET s, bool pendingOnly = false)
+		{
+			CTSList<SOCKETGEN>::critical lock = m_socketGenerations;
+			for (const auto& item : m_socketGenerations)
+				if (item.s == s && item.sType == SOCK_DGRAM) return !pendingOnly || item.pendingPeerUpdate;
+			return false;
+		}
+
+		bool NeedsPeerUpdate(SOCKET s)
+		{
+			return m_pendingPeers.load(std::memory_order_relaxed) && HasUdpGeneration(s, true);
+		}
+
+		void SetPeerUpdatePending(const PRCClient& client, bool pending)
+		{
+			CTSList<SOCKETGEN>::critical lock = m_socketGenerations;
+			for (auto& item : m_socketGenerations)
+			{
+				if (item.s != client.s || item.generation != client.socketGeneration) continue;
+				if (item.pendingPeerUpdate != pending)
+				{
+					item.pendingPeerUpdate = pending;
+					m_pendingPeers.fetch_add(pending ? 1 : -1, std::memory_order_relaxed);
+				}
+				break;
+			}
 		}
 
 		void push(CONNINFO *pCI)
@@ -342,7 +372,10 @@ class CHookWinsock
 					it != m_socketGenerations.end(); )
 				{
 					if (it->s == s)
+					{
+						if (it->pendingPeerUpdate) m_pendingPeers.fetch_sub(1, std::memory_order_relaxed);
 						m_socketGenerations.erase(it++);
+					}
 					else
 						++it;
 				}
@@ -361,8 +394,7 @@ class CHookWinsock
 			return nCount;
 		}
 
-		void SetUDPMaxPayload(CONNINFO *pCI, size_t maxPayload,
-			BOOL connected)
+		void SetUDPMaxPayload(CONNINFO *pCI, size_t maxPayload)
 		{
 			if (!pCI || pCI->sType != SOCK_DGRAM)
 				return;
@@ -375,7 +407,7 @@ class CHookWinsock
 					_stricmp(it->domain, pCI->szDomainName) == 0)
 				{
 					it->maxPayload = maxPayload;
-					it->connected = connected;
+					it->relay = pCI->udpAddr;
 					return;
 				}
 			}
@@ -384,10 +416,10 @@ class CHookWinsock
 			item.s = (SOCKET)pCI->s;
 			item.generation = pCI->socketGeneration;
 			item.destination = pCI->dstAddr;
-			item.destinationPort = pCI->dstAddr.GetPort();
+			item.relay = pCI->udpAddr;
 			strncpy(item.domain, pCI->szDomainName, sizeof(item.domain) - 1);
 			item.maxPayload = maxPayload;
-			item.connected = connected;
+			item.connected = FALSE;
 			m_udpPayloadLimits.push_front(item);
 		}
 
@@ -408,6 +440,13 @@ class CHookWinsock
 				}
 			}
 			return FALSE;
+		}
+
+		void SetConnectedUdpPeer(SOCKET s, const _SockAddr& peer)
+		{
+			CTSList<UDP_PAYLOAD_LIMIT>::critical lock = m_udpPayloadLimits;
+			for (auto& route : m_udpPayloadLimits)
+				if (route.s == s) route.connected = (route.relay == peer);
 		}
 
 		BOOL GetConnectedUDPMaxPayload(SOCKET s, size_t *maxPayload)
@@ -645,6 +684,7 @@ class CHookWinsock
 		CTSList<SOCKETGEN> m_socketGenerations;
 		CTSList<UDP_PAYLOAD_LIMIT> m_udpPayloadLimits;
 		ULONGLONG m_nextSocketGeneration;
+		std::atomic<int> m_pendingPeers{0};
 		CHookWinsock *m_pHW;
 
 	};
@@ -696,6 +736,8 @@ public:
 
 	//处理拦截下来的连接
 	HookDecision HackConnect(SOCKET s, _SockAddr &addrname);
+	void SyncUdpPeer(SOCKET s);
+	void ReadUdpPeer(PRCClient& client, _SockAddr& peer);
 
 	//
 	BOOL HackDNS(const char *name);

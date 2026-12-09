@@ -1,0 +1,201 @@
+#include "stdafx.h"
+#include "NpcapUdpReplies.h"
+#include <iphlpapi.h>
+// These flags are supported by patched Windows 7 and later. The XP SDK lacks the names.
+#ifndef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+#define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 0x00000100
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+#pragma comment(lib, "iphlpapi.lib")
+
+namespace {
+class Guard
+{
+public:
+    explicit Guard(CRITICAL_SECTION& cs) : m_cs(cs) { EnterCriticalSection(&m_cs); }
+    ~Guard() { LeaveCriticalSection(&m_cs); }
+private:
+    CRITICAL_SECTION& m_cs;
+};
+
+// Npcap supports Windows 7 and later. GetVersionEx is safe to import on XP.
+bool SupportsNpcap()
+{
+    OSVERSIONINFOW version = {};
+    version.dwOSVersionInfoSize = sizeof(version);
+    return GetVersionExW(&version) && (version.dwMajorVersion > 6 ||
+        (version.dwMajorVersion == 6 && version.dwMinorVersion >= 1));
+}
+
+CStringW LibraryPath()
+{
+    wchar_t system[MAX_PATH] = {};
+    UINT n = GetSystemDirectoryW(system, _countof(system));
+    if (!n || n >= _countof(system)) return CStringW();
+    return CStringW(system) + L"\\Npcap\\wpcap.dll";
+}
+
+bool NeedsAuthorization()
+{
+    CRegKey key;
+    DWORD restricted = 0;
+    LONG access = key.Open(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\npcap\\Parameters", KEY_QUERY_VALUE);
+    if (access == ERROR_SUCCESS) access = key.QueryDWORDValue(L"AdminOnly", restricted);
+    if (access != ERROR_ACCESS_DENIED && (access != ERROR_SUCCESS || !restricted)) return false;
+    BOOL admin = FALSE;
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+    PSID administrators = NULL;
+    if (!AllocateAndInitializeSid(&authority, 2, SECURITY_BUILTIN_DOMAIN_RID,
+        DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &administrators)) return true;
+    BOOL checked = CheckTokenMembership(NULL, administrators, &admin);
+    FreeSid(administrators);
+    return !checked || !admin;
+}
+
+bool IsLocalUnicast(const _SockAddr& address)
+{
+    if (!address.IsIPv4() || !address.GetPort() || address.IsAny()) return false;
+    if (address.IsLoopback()) return true;
+    ULONG length = 0;
+    if (GetIpAddrTable(NULL, &length, FALSE) != ERROR_INSUFFICIENT_BUFFER) return false;
+    std::vector<BYTE> buffer(length);
+    auto table = reinterpret_cast<MIB_IPADDRTABLE*>(buffer.data());
+    if (GetIpAddrTable(table, &length, FALSE) != NO_ERROR) return false;
+    for (DWORD i = 0; i < table->dwNumEntries; ++i)
+        if (table->table[i].dwAddr == address.GetdwIP()) return true;
+    return false;
+}
+
+unsigned Sum(const BYTE* data, size_t length, unsigned sum = 0)
+{
+    while (length >= 2) {
+        sum += (unsigned(data[0]) << 8) | data[1];
+        data += 2; length -= 2;
+    }
+    if (length) sum += unsigned(*data) << 8;
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    return sum;
+}
+
+void Put16(BYTE* dst, unsigned value)
+{
+    dst[0] = BYTE(value >> 8);
+    dst[1] = BYTE(value);
+}
+}
+
+CNpcapUdpReplies::CNpcapUdpReplies() { InitializeCriticalSection(&m_lock); }
+CNpcapUdpReplies::~CNpcapUdpReplies() { Close(); DeleteCriticalSection(&m_lock); }
+
+void CNpcapUdpReplies::Close()
+{
+    InterlockedExchange(&m_enabled, 0);
+    if (m_adapter) m_close(m_adapter);
+    m_adapter = nullptr;
+    if (m_library) FreeLibrary(m_library);
+    m_library = nullptr;
+}
+
+NpcapStatus CNpcapUdpReplies::Open(bool interactive, CStringA& error)
+{
+    if (m_adapter) return NpcapStatus::Ready;
+    if (!interactive && NeedsAuthorization()) return NpcapStatus::NeedsAuthorization;
+    CStringW path = LibraryPath();
+    // Load Npcap and its dependencies only from trusted system directories.
+    m_library = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!m_library) {
+        DWORD code = GetLastError();
+        error.Format("LoadLibraryExW(wpcap.dll): %lu", code);
+        return code == ERROR_ACCESS_DENIED ? NpcapStatus::Denied : NpcapStatus::Failed;
+    }
+    auto create = reinterpret_cast<void* (__cdecl *)(const char*, char*)>(GetProcAddress(m_library, "pcap_create"));
+    auto activate = reinterpret_cast<int (__cdecl *)(void*)>(GetProcAddress(m_library, "pcap_activate"));
+    auto datalink = reinterpret_cast<int (__cdecl *)(void*)>(GetProcAddress(m_library, "pcap_datalink"));
+    m_inject = reinterpret_cast<decltype(m_inject)>(GetProcAddress(m_library, "pcap_inject"));
+    m_close = reinterpret_cast<decltype(m_close)>(GetProcAddress(m_library, "pcap_close"));
+    m_geterr = reinterpret_cast<decltype(m_geterr)>(GetProcAddress(m_library, "pcap_geterr"));
+    if (!create || !activate || !datalink || !m_close || !m_inject || !m_geterr) {
+        error = "Incomplete Npcap API"; return NpcapStatus::Failed;
+    }
+    char reason[256] = {};
+    SetLastError(ERROR_SUCCESS);
+    m_adapter = create("\\Device\\NPF_Loopback", reason);
+    int result = m_adapter ? activate(m_adapter) : -1;
+    DWORD systemError = GetLastError();
+    if (result < 0) {
+        error.Format("Npcap %d / Windows %lu: %s", result, systemError, m_adapter ? m_geterr(m_adapter) : reason);
+        if (systemError == ERROR_CANCELLED || error.Find("(1223)") >= 0) return NpcapStatus::Cancelled;
+        if (result == -8 || systemError == ERROR_ACCESS_DENIED || error.Find("(5)") >= 0 || NeedsAuthorization())
+            return NpcapStatus::Denied;
+        return NpcapStatus::Failed;
+    }
+    if (datalink(m_adapter) != 0) { error = "NPF_Loopback requires DLT_NULL"; return NpcapStatus::Failed; }
+    return NpcapStatus::Ready;
+}
+
+NpcapStatus CNpcapUdpReplies::Configure(NpcapAction action, char* detail, size_t capacity)
+{
+    Guard guard(m_lock);
+    if (action == NpcapAction::Disable) { Close(); m_status = NpcapStatus::Installed; m_error.Empty(); }
+    const CStringW path = LibraryPath();
+    if (!SupportsNpcap()) m_status = NpcapStatus::Unsupported;
+    else if (!m_adapter && GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        DWORD code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
+            m_error.Empty();
+            m_status = NpcapStatus::Missing;
+        } else {
+            m_error.Format("GetFileAttributesW(wpcap.dll): %lu", code);
+            m_status = code == ERROR_ACCESS_DENIED ? NpcapStatus::Denied : NpcapStatus::Failed;
+        }
+    }
+    else if (action != NpcapAction::Inspect && action != NpcapAction::Disable) {
+        m_error.Empty();
+        const bool interactive = action == NpcapAction::AuthorizeAndEnable || action == NpcapAction::AuthorizeAndCheck;
+        const bool checkOnly = action == NpcapAction::Check || action == NpcapAction::AuthorizeAndCheck;
+        m_status = Open(interactive, m_error);
+        if (m_status != NpcapStatus::Ready || (checkOnly && !m_enabled)) Close();
+        else InterlockedExchange(&m_enabled, 1);
+    }
+    else if (m_status == NpcapStatus::Missing) m_status = NpcapStatus::Installed;
+    if (detail && capacity) strncpy_s(detail, capacity, m_error, _TRUNCATE);
+    return m_status;
+}
+
+bool CNpcapUdpReplies::Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length)
+{
+    if (!m_enabled || !source.IsIPv4() || !source.GetPort() || source.IsAny() ||
+        (ntohl(source.GetdwIP()) >> 24) >= 224 || length < 0 || length > 65507) return false;
+    Guard guard(m_lock);
+    if (!m_adapter || !m_enabled) return false;
+    try {
+        if (!IsLocalUnicast(application)) return false;
+        m_frame.resize(4 + 20 + 8 + length);
+    } catch (const std::bad_alloc&) { return false; }
+    // DLT_NULL uses a native-endian address family; IP and UDP use network order.
+    DWORD family = AF_INET;
+    memcpy(m_frame.data(), &family, sizeof(family));
+    BYTE* ip = m_frame.data() + 4;
+    BYTE* udp = ip + 20;
+    memset(ip, 0, 28);
+    ip[0] = 0x45;
+    Put16(ip + 2, 28 + length);
+    ip[8] = 64; ip[9] = IPPROTO_UDP;
+    DWORD src = source.GetdwIP(), dst = application.GetdwIP();
+    memcpy(ip + 12, &src, 4); memcpy(ip + 16, &dst, 4);
+    Put16(ip + 10, ~Sum(ip, 20));
+    Put16(udp, source.GetPort()); Put16(udp + 2, application.GetPort());
+    Put16(udp + 4, 8 + length);
+    if (length) memcpy(udp + 8, data, length);
+    WORD check = WORD(~Sum(udp, 8 + length, Sum(ip + 12, 8) + IPPROTO_UDP + 8 + length));
+    Put16(udp + 6, check ? check : 0xffff);
+    SetLastError(ERROR_SUCCESS);
+    int sent = m_inject(m_adapter, m_frame.data(), m_frame.size());
+    if (sent == (int)m_frame.size()) return true;
+    DWORD code = GetLastError();
+    m_error.Format("pcap_inject returned %d / Windows %lu: %s", sent, code, m_geterr(m_adapter));
+    m_status = sent == -8 || code == ERROR_ACCESS_DENIED ? NpcapStatus::Denied : NpcapStatus::Failed;
+    Close();
+    // A nonnegative short write has ambiguous delivery; never send it twice.
+    return sent >= 0;
+}

@@ -73,6 +73,7 @@ public:
 	BOOL OnDeleteTask(CUdpProxyTask *pTask);
 	VOID OnTimer(UINT_PTR nIDEvent);
 
+	void UpdatePeer(const PRCClient& client);
 	INT  KillTasks(LPPRCClient lpPRCClient);
 	VOID RemoveAllTasks();
 	VOID RemoveTask(CUdpProxyTask* pTask);

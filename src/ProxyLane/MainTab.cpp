@@ -397,7 +397,10 @@ void CMainTab::SelectPage(int pageIndex)
 	if (m_pages[m_currentPage])
 	{
 		m_pages[m_currentPage]->ShowWindow(SW_SHOW);
-		if (m_currentPage == PAGE_ABOUT) m_page5.RefreshLogonStartup();
+		if (m_currentPage == PAGE_ABOUT) {
+			m_page5.RefreshLogonStartup();
+			m_page5.RefreshNpcap();
+		}
 		if (m_currentPage == PAGE_APPLICATIONS)
 			m_page3.OnPageActivated();
 		CRect pageClient;

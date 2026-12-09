@@ -8,17 +8,17 @@
 - 发布前运行 `python tests/HookStaticTlsTests.py`，检查最终 Hook DLL 的 PE TLS 目录，防止链接依赖重新引入静态 TLS。主程序启动、静态导入 DLL 或新版 Windows 上注入成功，都不能代替 XP 动态加载兼容验证；尚未在 XP 实测时须明确说明。
 - 回归背景：1.3.10 的 DoH 查询状态曾使用 `thread_local Queries queries`，导致 XP 注入时在 `__dyn_tls_init` / `DohResolver.cpp` 初始化阶段崩溃，即使没有启用 DoH 也会触发。微软限制说明：https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-data
 
-## UDP 来源地址恢复：不采用
+## UDP 回包来源地址
 
-决定：UDP 回包来源地址恢复技术当前不认为可靠和稳定，本工程不采用。此约束适用于后续维护和新增功能。
+主程序在启动和返回「设置与关于」时静默检测 Npcap 回环接口，可用时自动使用。设置页显示实际状态，不提供开关，也不读取旧版启用偏好。仅在用户点击「授权并重试」后请求管理员授权。
 
-- DoH 接管应用 DNS 请求后，可以通过现有本地 UDP 中继回包，但必须保留实际来源地址和端口，不改写为应用最初请求的 DNS 服务器。
-- 客户端如果校验原 DNS 服务器的来源地址而拒绝本地中继回包，按不支持处理，不为其增加来源地址伪装或恢复。
+- 来源恢复限于主程序通过可用的 Npcap 回环接口，向已登记、已观察到的本机应用端点投递 IPv4 回包。只有确认套接字未连接且能确定原始目的地时才恢复来源。直接 IP、FakeIP 和 DoH 使用应用发送时的目的地址和端口。
+- UDP 连接、换对端和解除关联在 Winsock 调用成功后更新状态；已连接和未知状态继续走普通中继。
 - 不得为了恢复 UDP 来源地址新增或扩展 `recvfrom`、`WSARecvFrom`、`WSARecvMsg` Hook；不得通过 `WSAIoctl` 替换接收扩展函数实现此目的。
 - 不得为此跟踪或改写应用的 OVERLAPPED、完成回调、事件或 IOCP 完成结果，包括 Hook `WSAGetOverlappedResult`、`GetQueuedCompletionStatus`、`GetQueuedCompletionStatusEx`。
 - UDP `getpeername` 同样不得改写为原 DNS 服务器地址。既有 TCP 对端地址处理不属于本次撤销范围。
-- 不得以其他机制绕过这一决定，也不得以兼容性修复、测试通过或功能完善为由自行重新引入。若未来需要重新评估，必须先提交具体方案并取得用户明确批准，再实施。
-- 测试和文档不得承诺来源地址透明；测试应验证实际本地中继地址未被改写。
+- 扩展此方案前须提交具体方案并取得用户明确批准。Npcap 为可选依赖，不随程序分发。未安装时显示「当前不支持，可能无法正确代理部分 UDP 客户端，建议安装 Npcap。」并提供官网入口。Npcap 不可用时继续使用本地 UDP 中继。
+- 测试应同时验证 Npcap 不可用时的中继来源和自动启用后的回包来源，覆盖同一套接字的状态变化。
 
 ## DoH 事件驱动约束
 

@@ -59,6 +59,9 @@ LRESULT CALLBACK CPRCUdpServer::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
 	CPRCUdpServer *_this = (CPRCUdpServer*)GetWindowLongPtr(hWnd, GWLP_USERDATA);
 	switch(uMsg)
 	{
+	case WM_PRC_UDP_PEER_CHANGED:
+		_this->m_ProxyTaskMgr.UpdatePeer(*reinterpret_cast<PRCClient*>(lParam));
+		return TRUE;
 	case WM_PRC_REG_CLIENT:
 		{
 			LPPRCClient lpPRCClient = (LPPRCClient)lParam;
@@ -89,6 +92,11 @@ BOOL CPRCUdpServer::ShutdownServer()
 {
 	m_ProxyTaskMgr.RemoveAllTasks();
 	return DestroyWnd();
+}
+
+BOOL CPRCUdpServer::UpdatePeer(LPPRCClient client)
+{
+	return (BOOL)SendMessage(m_hWnd, WM_PRC_UDP_PEER_CHANGED, 0, (LPARAM)client);
 }
 
 BOOL CPRCUdpServer::OnRegister(LPPRCClient lpPRCClient)

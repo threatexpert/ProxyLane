@@ -1060,7 +1060,9 @@ int WSAAPI CHookWinsock::inhook_GetAddrInfoW(
 
 MyDetourProc(has_Return, int, WSAAPI, connect, (SOCKET s, const struct sockaddr FAR * name, int namelen))
 {
-	return g_pHookWinsock->inhook_connect(s, name, namelen);
+	int result = g_pHookWinsock->inhook_connect(s, name, namelen);
+	if (result == 0) g_pHookWinsock->SyncUdpPeer(s);
+	return result;
 }
 
 int
@@ -1117,7 +1119,9 @@ MyDetourProc(has_Return,
 	WSAConnect,(SOCKET s, const struct sockaddr* name, int namelen, LPWSABUF lpCallerData, LPWSABUF lpCalleeData, LPQOS lpSQOS, LPQOS lpGQOS)
 	)
 {
-	return g_pHookWinsock->inhook_WSAConnect(s, name, namelen, lpCallerData, lpCalleeData, lpSQOS, lpGQOS);
+	int result = g_pHookWinsock->inhook_WSAConnect(s, name, namelen, lpCallerData, lpCalleeData, lpSQOS, lpGQOS);
+	if (result == 0) g_pHookWinsock->SyncUdpPeer(s);
+	return result;
 }
 
 int
@@ -1283,6 +1287,7 @@ INT PASCAL CHookWinsock::inhook_WSASendMsg(SOCKET s, LPWSAMSG lpMsg,
 	DWORD dwFlags, LPDWORD lpNumberOfBytesSent, LPWSAOVERLAPPED lpOverlapped,
 	LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
 {
+	if (m_HackedSocket.NeedsPeerUpdate(s)) SyncUdpPeer(s);
 	if (!Original_WSASendMsg)
 	{
 		WSASetLastError(WSAEOPNOTSUPP);
@@ -1504,7 +1509,9 @@ HookDecision CHookWinsock::HackConnect(SOCKET s, _SockAddr &addrname)
 		return HOOK_FAILED;
 	}
 
-	//将原请求登记到PRC
+	// Registration precedes native connect. Publish the current state only.
+	_SockAddr previousPeer = {};
+	if (nSockType == SOCK_DGRAM) ReadUdpPeer(prcc, previousPeer);
 	if (!m_RequestPipe.PRCRegisterClient(&prcc))
 	{
 		const int registrationError = WSAGetLastError();
@@ -1522,7 +1529,7 @@ HookDecision CHookWinsock::HackConnect(SOCKET s, _SockAddr &addrname)
 			proxyInfo.GetProxyType() == PROXYTYPE_SOCKS5 && !IsDohDnsDestination(prcc.dstAddr),
 			prcc.IsDNValid() ? prcc.szDomainName : NULL,
 			prcc.dstAddr.IsIPv6());
-		m_HackedSocket.SetUDPMaxPayload(&prcc, maxPayload, TRUE);
+		m_HackedSocket.SetUDPMaxPayload(&prcc, maxPayload);
 	}
 
 	//修改请求的目的地址为PRC
@@ -1565,6 +1572,55 @@ MyDetourProc(has_Return,
 	)
 {
 	return g_pHookWinsock->inhook_getpeername(s, name, namelen);
+}
+
+void CHookWinsock::ReadUdpPeer(PRCClient& client, _SockAddr& peer)
+{
+	SOCKADDR_STORAGE address = {};
+	int length = sizeof(address);
+	peer.Clear();
+	client.routingFlags &= ~PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+	if (CallTrampoline(getpeername)((SOCKET)client.s, (SOCKADDR*)&address, &length) == 0)
+		NormalizeSocketAddress((SOCKADDR*)&address, length, &peer);
+	else if (WSAGetLastError() == WSAENOTCONN)
+	{
+		// A dual-stack socket may have a normalized IPv4 destination.
+		length = sizeof(address);
+		if (getsockname((SOCKET)client.s, (SOCKADDR*)&address, &length) == 0 && address.ss_family == AF_INET)
+			client.routingFlags |= PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+	}
+}
+
+void CHookWinsock::SyncUdpPeer(SOCKET s)
+{
+	const int savedError = WSAGetLastError();
+	PRCClient client = {};
+	if (m_HackedSocket.HasUdpGeneration(s))
+	{
+		// Serialize snapshot + publication with first-send registrations and other
+		// successful connects. Re-read the real peer in case callers overlapped.
+		CScopedCriticalSection lock(&m_RequestPipeLock);
+		if (!m_HackedSocket.GetInfo(s, &client) || client.sType != SOCK_DGRAM)
+		{
+			WSASetLastError(savedError);
+			return;
+		}
+		_SockAddr peer = {};
+		ReadUdpPeer(client, peer);
+		m_HackedSocket.SetConnectedUdpPeer(s, peer);
+		if (client.routingFlags & PRC_CLIENT_FLAG_UDP_STATE_SUPPORTED)
+		{
+			bool published = false;
+			for (int attempt = 0; attempt < 2; ++attempt)
+			{
+				published = EnsureRequestPipe() && m_RequestPipe.PRCUpdateUdpPeer(&client);
+				if (published) break;
+				m_RequestPipe.Disconnect();
+			}
+			m_HackedSocket.SetPeerUpdatePending(client, !published);
+		}
+	}
+	WSASetLastError(savedError);
 }
 
 int WSAAPI CHookWinsock::inhook_getpeername(SOCKET s, struct sockaddr* name, int* namelen)
@@ -1698,6 +1754,7 @@ int WSAAPI CHookWinsock::inhook_WSASendTo(
 BOOL CHookWinsock::PrepareUdpSend(SOCKET s, const SOCKADDR* destination, int length,
 	LPWSABUF buffers, DWORD count, UdpSendTarget& target, BOOL validPayloadLength)
 {
+	if (m_HackedSocket.NeedsPeerUpdate(s)) SyncUdpPeer(s);
 	target.destination = destination;
 	target.length = length;
 	_SockAddr blockedIPv6Destination;
@@ -1884,6 +1941,8 @@ HookDecision CHookWinsock::HackSendTo(SOCKET s, _SockAddr &addrname,
 		return decision;
 	}
 
+	_SockAddr peer = {};
+	ReadUdpPeer(prcc, peer);
 	prcc.reserved=BrowserQuicPolicy::OnUdp();
 	if (!m_RequestPipe.PRCRegisterClient(&prcc))
 	{
@@ -1914,7 +1973,7 @@ HookDecision CHookWinsock::HackSendTo(SOCKET s, _SockAddr &addrname,
 		proxyInfo.GetProxyType() == PROXYTYPE_SOCKS5 && !IsDohDnsDestination(prcc.dstAddr),
 		prcc.IsDNValid() ? prcc.szDomainName : NULL,
 		prcc.dstAddr.IsIPv6());
-	m_HackedSocket.SetUDPMaxPayload(&prcc, routeMaxPayload, FALSE);
+	m_HackedSocket.SetUDPMaxPayload(&prcc, routeMaxPayload);
 	if (maxPayload)
 		*maxPayload = routeMaxPayload;
 
@@ -2839,6 +2898,7 @@ void CHookWinsock::NotifyQuicUdp()
 }
 void CHookWinsock::NotifyConnectedQuicUdp(SOCKET s)
 {
+    if (m_HackedSocket.NeedsPeerUpdate(s)) SyncUdpPeer(s);
     if(!BrowserQuicPolicy::Enabled()||m_psi.bBlockUDP||!m_psi.bHookUDP)return;
     size_t maxPayload=0;
     if(m_HackedSocket.GetConnectedUDPMaxPayload(s,&maxPayload))NotifyQuicUdp();

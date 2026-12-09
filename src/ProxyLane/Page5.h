@@ -2,6 +2,9 @@
 
 #include "ModernUI.h"
 #include "AsyncSnapshot.h"
+#include "../ProxyLaneHook/NpcapControl.h"
+
+class IGlobalProxy;
 
 class CPage5 : public CModernDialog
 {
@@ -13,6 +16,7 @@ public:
 
 	enum { IDD = IDD_Page5 };
 	void RefreshLogonStartup();
+	void RefreshNpcap(NpcapAction action = NpcapAction::EnableIfAuthorized);
 
 protected:
 	CToolTipCtrl m_projectTooltip;
@@ -25,6 +29,13 @@ protected:
  CFont m_smallFont, m_boldFont;
  CStatic m_storageMode, m_storagePath, m_transferTitle, m_transferInfo;
  CToggleButton m_logonCheck;
+ CStatic m_npcapTitle, m_npcapStatus;
+ CModernButton m_npcapAuthorize, m_npcapWebsite;
+ IGlobalProxy* m_npcapProxy = nullptr;
+ CString m_npcapErrorText;
+ bool m_checkingNpcap = false;
+ afx_msg void OnNpcapAuthorize();
+ afx_msg void OnNpcapWebsite();
  CStatic m_rowDividers[3];
  afx_msg void OnDrawItem(int id, LPDRAWITEMSTRUCT item);
  CStatic m_guardTitle, m_guardDetail;

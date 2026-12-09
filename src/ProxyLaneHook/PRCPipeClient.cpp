@@ -192,11 +192,11 @@ BOOL CPRCPipeClient::PRCRegisterClient(LPPRCClient lpClientInfo)
 	return TRUE;
 }
 
-BOOL CPRCPipeClient::PRCUnregisterClient(LPPRCClient lpClientInfo)
+BOOL CPRCPipeClient::NotifyClientChange(DWORD action, LPPRCClient lpClientInfo)
 {
 	PRCPipeDataHead hdr;
 
-	hdr.action = PRCPD_UNREGISTER_CLIENT;
+	hdr.action = action;
 	hdr.flag = 0;
 	hdr.dataSize = sizeof(*lpClientInfo);
 

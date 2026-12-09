@@ -75,6 +75,7 @@ BOOL CUdpProxyTask::SetTaskInfo(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo
 	do 
 	{
 		m_PRCClient = *lpPRCClient;
+		m_udpUnconnected = (lpPRCClient->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) != 0;
 		m_ProxyInfo = *lpProxyInfo;
         if (DohPolicy::Intercept(m_PRCClient, m_ProxyInfo)) {
             IProxySettings* settings = m_pTaskmgr->m_pPRC->m_pGlobalProxy->GetSettingsInstance();
@@ -772,6 +773,7 @@ BOOL CUdpProxyTask::ForwardServerDatagram(_SockAddr source,
 	}
 	if (!selected && domainCandidateCount == 1)
 		selected = domainCandidate;
+	const bool matched = selected != NULL;
 	if (!selected && !m_ProxyInfo.dohEnabled && domainCandidateCount == 0 && m_routes.size() == 1 &&
 		m_routes.front().peer &&
 		m_routes.front().peer->GetSocketHandle() != INVALID_SOCKET)
@@ -784,14 +786,22 @@ BOOL CUdpProxyTask::ForwardServerDatagram(_SockAddr source,
 
 	if (!CProtocolTap::Enabled()) selected->capture.reset();
 	if (selected->capture) selected->capture->Data(1, data, length);
-    return DeliverServerDatagram(*selected,data,length);
+    return DeliverServerDatagram(*selected,data,length,matched);
 }
-BOOL CUdpProxyTask::DeliverServerDatagram(UdpRoute& route,const char* data,int length) {
+BOOL CUdpProxyTask::DeliverServerDatagram(UdpRoute& route,const char* data,int length, bool matched) {
     UdpRoute* selected=&route;
 	_SockAddr application = selected->hasApplicationEndpoint ?
 		selected->applicationEndpoint : selected->client.srcAddr;
 	if (application.IsAny())
 		application.SetIP(application.IsIPv6() ? "::1" : "127.0.0.1");
+	if (matched && m_udpUnconnected && route.hasApplicationEndpoint &&
+		application.GetPort() == route.client.srcAddr.GetPort() &&
+		(route.client.srcAddr.IsAny() || route.client.srcAddr.SameAddress(application)) &&
+		m_pTaskmgr->m_pPRC->m_pGlobalProxy->UdpReplies().Deliver(route.client.dstAddr, application, data, length))
+	{
+		m_pTaskmgr->m_pPRC->RecordTraffic(true, length);
+		return TRUE;
+	}
 	int sent = selected->peer->SendTo(data, length, &application,
 		application.Size());
 	if (sent == length)

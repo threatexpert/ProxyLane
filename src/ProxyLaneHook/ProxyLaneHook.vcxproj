@@ -493,6 +493,7 @@
     </ClCompile>
     <ClCompile Include="TcpProxyTask.cpp" />
     <ClCompile Include="token.cpp" />
+    <ClCompile Include="NpcapUdpReplies.cpp" />
     <ClCompile Include="UdpProxyTask.cpp" />
     <ClCompile Include="asynsocket\AsyncProxySocketLayer.cpp" />
     <ClCompile Include="asynsocket\AsyncSecureSocketLayer.cpp" />
@@ -564,6 +565,8 @@
     <ClInclude Include="DohWakeup.h" />
 	<ClInclude Include="UdpPayloadPolicy.h" />
 	<ClInclude Include="InetCompat.h" />
+    <ClInclude Include="NpcapControl.h" />
+    <ClInclude Include="NpcapUdpReplies.h" />
     <ClInclude Include="UdpProxyTask.h" />
     <ClInclude Include="asynsocket\AsyncProxySocketLayer.h" />
     <ClInclude Include="asynsocket\AsyncSecureSocketLayer.h" />

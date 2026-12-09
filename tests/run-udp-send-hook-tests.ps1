@@ -1,4 +1,4 @@
-param([string]$Bin = 'bin')
+param([string]$Bin = 'bin', [switch]$Npcap)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -22,6 +22,7 @@ cl /nologo /EHsc /std:c++14 /O2 /DUNICODE /D_UNICODE tests\UdpSendHookTests.cpp 
         if ($LASTEXITCODE) { throw "$arch compilation failed" }
         Copy-Item -LiteralPath "$Bin\ProxyLaneHook$bits.dll" -Destination $output -Force
         $arguments = @('tests/e2e/udp_send_hooks.py', '--host', (Join-Path $output 'test.exe'))
+        if ($Npcap) { $arguments += '--npcap' }
         if ($arch -eq 'x64') {
             Copy-Item -LiteralPath "$Bin\ProxyLaneMitm64.dll" -Destination $output -Force
             $arguments += '--doh'

@@ -47,6 +47,7 @@ public:
 	BOOL IsFiltered(LPPRCClientInfo lpClientInfo);
 
 	BOOL RegisterClient(LPPRCClient lpClientInfo);
+	BOOL UpdateUdpPeer(LPPRCClient client);
 	BOOL RegisterTCPClient(LPPRCClient lpClientInfo);
 	BOOL RegisterUDPClient(LPPRCClient lpClientInfo);
 	BOOL GetUDPClientPortState(UDPLocalProxyAddrInfo *pLPAI);

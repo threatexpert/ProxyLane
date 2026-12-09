@@ -307,6 +307,60 @@ static void CheckEcho(const _SockAddr& target) {
     }
 }
 
+static void CheckNpcapTransitions(IGlobalProxy* host, _SockAddr target, bool fake, const char* localIP)
+{
+    SOCKET s = Socket(true);
+    if (localIP) {
+        _SockAddr local = {};
+        Check(local.SetIP(localIP) && bind(s, &local, local.Size()) == 0, "bind explicit local interface");
+    }
+    DWORD timeout = 2500;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+    char sequence = 'a';
+    auto exchange = [&](const _SockAddr& destination, bool connected, bool restored) {
+        char id = sequence++, reply = 0;
+        int sent = connected ? send(s, &id, 1, 0) : sendto(s, &id, 1, 0, &destination, destination.Size());
+        Check(sent == 1, "state transition send");
+        if (connected) {
+            _SockAddr peer = {}; int size = sizeof(peer);
+            Check(getpeername(s, &peer, &size) == 0 && peer.IsLoopback() && !(peer == destination), "connected peer is the relay");
+            Check(recv(s, &reply, 1, 0) == 1 && reply == id, "connected relay reply");
+        } else {
+            _SockAddr source = {}; int size = sizeof(source);
+            Check(recvfrom(s, &reply, 1, 0, &source, &size) == 1 && reply == id, "unconnected UDP reply");
+            Check(restored ? source == destination : source.IsLoopback() && !(source == destination),
+                "reply source follows current mode");
+        }
+    };
+    exchange(target, false, false);
+    char detail[512] = {};
+    Check(host->ConfigureNpcap(NpcapAction::EnableIfAuthorized, detail, sizeof(detail)) == NpcapStatus::Ready,
+        detail[0] ? detail : "Npcap must be installed and accessible for this test");
+    exchange(target, false, true);
+    if (!fake) {
+        // Two destinations on the same socket, including a failed attempt to switch peer.
+        _SockAddr other = target; other.SetIP("192.0.2.11"); other.SetPort(10001);
+        exchange(other, false, true);
+        Check(connect(s, &target, 1) == SOCKET_ERROR, "failed connect on unconnected socket");
+        exchange(target, false, true);
+        Check(connect(s, &target, target.Size()) == 0, "UDP connect to first peer");
+        exchange(target, true, false);
+        Check(WSAConnect(s, &other, 1, NULL, NULL, NULL, NULL) == SOCKET_ERROR, "invalid peer rejected");
+        exchange(target, true, false);
+        Check(WSAConnect(s, &other, other.Size(), NULL, NULL, NULL, NULL) == 0, "change UDP peer");
+        exchange(other, true, false);
+        sockaddr_in none = {};
+        Check(connect(s, (sockaddr*)&none, sizeof(none)) == 0, "remove UDP association");
+        _SockAddr peer = {}; int size = sizeof(peer);
+        Check(getpeername(s, &peer, &size) == SOCKET_ERROR && WSAGetLastError() == WSAENOTCONN, "native peer removed");
+        exchange(other, false, true);
+        exchange(target, false, true);
+    }
+    host->ConfigureNpcap(NpcapAction::Disable, nullptr, 0);
+    exchange(target, false, false);
+    closesocket(s);
+}
+
 int main(int argc, char** argv) {
     Check(argc == 3, "arguments: socks-port mode");
     IsolateTestProcess(); WSADATA ws; WSAStartup(MAKEWORD(2, 2), &ws);
@@ -352,6 +406,9 @@ int main(int argc, char** argv) {
                 "exhausted FakeIP pool does not allocate its broadcast address");
             CheckFakeDns(false, settings.Pool());
         }
+    } else if (settings.mode == "npcap" || settings.mode == "npcap-bound" || settings.mode == "npcap-fakeip") {
+        bool fake = settings.mode == "npcap-fakeip";
+        CheckNpcapTransitions(proxy, fake ? CheckFakeDns() : target, fake, settings.mode == "npcap-bound" ? "127.0.0.2" : nullptr);
     } else if (settings.mode == "fakeip-unmapped") {
         target.SetIP("198.18.255.254");
         CheckUdpEchoOnce(target);
@@ -386,7 +443,9 @@ int main(int argc, char** argv) {
         CheckFakeDns();
         for (int i = 0; i < 3; ++i) Check(SendError(i, target) == nativeErrors[i], "sendto retains native argument errors");
         CheckEcho(target);
-    } else if (settings.mode == "doh-local") {
+    } else if (settings.mode == "doh-local" || settings.mode == "doh-local-npcap") {
+        bool restore = settings.mode == "doh-local-npcap";
+        if (restore) Check(proxy->ConfigureNpcap(NpcapAction::EnableIfAuthorized, nullptr, 0) == NpcapStatus::Ready, "Npcap ready for DoH");
         queryName = "1.99.168.192.in-addr.arpa";
         for (int api = 0; api < 2; ++api) {
             SOCKET s = Socket(true); auto q = Question(0x4400 + api, 12);
@@ -396,7 +455,7 @@ int main(int argc, char** argv) {
             char reply[512]; _SockAddr source = {}; int size = sizeof(source);
             int n = recvfrom(s, reply, sizeof(reply), 0, &source, &size);
             Check(n >= 12 && (reply[3] & 15) == 5, "DoH local private PTR refusal");
-            Check(source.IsLoopback() && !(source == target), "actual UDP relay source is preserved");
+            Check(restore ? source == target : source.IsLoopback() && !(source == target), "DoH UDP reply source");
             closesocket(s);
         }
     } else {

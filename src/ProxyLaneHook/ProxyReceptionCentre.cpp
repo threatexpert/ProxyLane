@@ -944,6 +944,11 @@ BOOL CProxyReceptionCentre::RegisterTCPClient(LPPRCClient lpClientInfo)
 	return TRUE;
 }
 
+BOOL CProxyReceptionCentre::UpdateUdpPeer(LPPRCClient client)
+{
+	return m_pUdpServer && m_pUdpServer->UpdatePeer(client);
+}
+
 BOOL CProxyReceptionCentre::RegisterUDPClient(LPPRCClient lpClientInfo)
 {
 	return m_pUdpServer->OnRegister(lpClientInfo);

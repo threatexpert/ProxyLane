@@ -2,6 +2,7 @@
 
 #include "ProxyModule.h"
 #include "AppContainerPipeAccess.h"
+#include "NpcapUdpReplies.h"
 #include <list>
 
 using namespace std;
@@ -37,8 +38,12 @@ public:
 	IProxyTlsControl* GetTlsControl() override;
 	IProxyMonitor* GetMonitorInstance() override;
 	IProxyProcessRegistry* GetProcessRegistry() override;
+	NpcapStatus ConfigureNpcap(NpcapAction action, char* detail, size_t capacity) override
+	{ return m_npcap.Configure(action, detail, capacity); }
+	CNpcapUdpReplies& UdpReplies() { return m_npcap; }
 
 private:
+	CNpcapUdpReplies m_npcap;
 	CString m_szLastError;
 	CStringA m_szLastErrorA;
 	CStringW m_szLastErrorW;

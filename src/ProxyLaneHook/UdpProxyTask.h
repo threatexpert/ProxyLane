@@ -55,6 +55,7 @@ public:
 	WORD m_LocalProxyUdpPort;
 
 private:
+	bool m_udpUnconnected = false;
     std::shared_ptr<CDohWakeup> m_dohWake;
     bool m_dohNoticeFailed = false;
 	VOID EnterServerDormant();
@@ -79,7 +80,7 @@ private:
         std::list<CDnsDohRequest> dnsRequests;
 	};
 	typedef std::list<UdpRoute> UdpRouteList;
-    BOOL DeliverServerDatagram(UdpRoute&,const char*,int);
+    BOOL DeliverServerDatagram(UdpRoute&,const char*,int, bool matched = true);
     void PumpQuic(UdpRoute&);
 	UdpRouteList m_routes;
     ProxyChain m_dnsChain;

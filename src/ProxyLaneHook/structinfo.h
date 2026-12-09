@@ -309,6 +309,9 @@ typedef struct _tagPRCINFO
 #define PRC_CLIENT_FLAG_DOH_RESOLVED 0x00000002
 #define PRC_CLIENT_FLAG_FAKEIP_DNS 0x00000004
 #define PRC_CLIENT_FLAG_FAKEIP_DOH 0x00000008
+// Reply eligibility is based on the application's actual Winsock peer.
+#define PRC_CLIENT_FLAG_UDP_UNCONNECTED 0x00000010
+#define PRC_CLIENT_FLAG_UDP_STATE_SUPPORTED 0x00000020
 
 typedef struct _tagPRCClient
 {
@@ -500,6 +503,7 @@ typedef struct _tagHookLogtext
 #define PRCPD_BLOCKED_UDP 18
 #define PRCPD_LAUNCH_PACKAGED_APP 19
 #define PRCPD_RESOLVE_SHELL_LAUNCH 20
+#define PRCPD_UDP_PEER_CHANGED 21
 
 #pragma pack(pop)
 

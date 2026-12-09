@@ -102,6 +102,9 @@
     <ClCompile Include="token.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="NpcapUdpReplies.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UdpProxyTask.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -265,6 +268,12 @@
 	<ClInclude Include="InetCompat.h">
 	  <Filter>Header Files</Filter>
 	</ClInclude>
+    <ClInclude Include="NpcapControl.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NpcapUdpReplies.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="UdpProxyTask.h">
       <Filter>Header Files</Filter>
     </ClInclude>

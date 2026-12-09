@@ -450,6 +450,11 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 				if (pipeClientPid && client.dwPid != pipeClientPid)
 					goto SEC_ERROR;
 
+				client.routingFlags &= ~PRC_CLIENT_FLAG_UDP_STATE_SUPPORTED;
+				if (client.sType == SOCK_DGRAM && pipeClientPid)
+					client.routingFlags |= PRC_CLIENT_FLAG_UDP_STATE_SUPPORTED;
+				else
+					client.routingFlags &= ~PRC_CLIENT_FLAG_UDP_UNCONNECTED;
 				if(client.sType==SOCK_DGRAM && pipeClientPid) {
                     BrowserQuicPolicy::Report r={client.processCreateTime,client.reserved,0};
                     BrowserQuicPolicy::Observe(m_pPRC,pipeClientPid,r);
@@ -493,6 +498,7 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 			}
 			break;
 		
+		case PRCPD_UDP_PEER_CHANGED:
 		case PRCPD_UNREGISTER_CLIENT:
 			{
 				PRCClient client;
@@ -505,7 +511,12 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 				if (pipeClientPid && client.dwPid != pipeClientPid)
 					goto SEC_ERROR;
 
-				if (! m_pPRC->UnregisterClient(&client))
+				if (hdr.action == PRCPD_UDP_PEER_CHANGED)
+				{
+					if (!pipeClientPid || client.sType != SOCK_DGRAM || !m_pPRC->UpdateUdpPeer(&client))
+						goto SEC_ERROR;
+				}
+				else if (!m_pPRC->UnregisterClient(&client))
 					goto SEC_ERROR;
 
 				//回复成功消息

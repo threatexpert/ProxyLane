@@ -19,6 +19,8 @@ namespace
 {
 	enum { LogonProfileId = 0x2533, LogonPathId, LogonDetailId, LogonTitleId, LogonSubtitleId, GuardTitleId, GuardDetailId,
         StorageDividerId, StartupDividerId, GuardDividerId };
+    enum { NpcapTitleId = 0x2561, NpcapStatusId = 0x2563, NpcapAuthorizeId, NpcapWebsiteId };
+
 	LPCTSTR kProjectUrl = _T("https://github.com/threatexpert/ProxyLane");
 }
 
@@ -30,6 +32,7 @@ CPage5::CPage5(CWnd* parent)
 
 CPage5::~CPage5()
 {
+	if (m_npcapProxy) ReleaseGlobalProxyInstance();
 	if (m_aboutIcon) ::DestroyIcon(m_aboutIcon);
 }
 
@@ -94,6 +97,14 @@ BOOL CPage5::OnInitDialog()
  m_guardTitle.Create(Localization::Get(L"guard.title"), child | SS_NOPREFIX, CRect(), this, GuardTitleId);
  m_guardDetail.Create(Localization::Get(L"guard.description"), child | SS_NOPREFIX, CRect(), this, GuardDetailId);
  m_guardTitle.SetFont(&m_uiFont); m_guardDetail.SetFont(&m_smallFont);
+ m_npcapTitle.Create(Localization::Get(L"npcap.title"), child | SS_NOPREFIX, CRect(), this, NpcapTitleId);
+ m_npcapStatus.Create(L"", child | SS_NOTIFY | SS_NOPREFIX, CRect(), this, NpcapStatusId);
+ m_npcapTitle.SetFont(&m_uiFont);
+ m_npcapStatus.SetFont(&m_smallFont);
+ const DWORD actionStyle = WS_CHILD | WS_TABSTOP | BS_OWNERDRAW;
+ m_npcapAuthorize.Create(Localization::Get(L"npcap.authorize"), actionStyle, CRect(), this, NpcapAuthorizeId);
+ m_npcapWebsite.Create(Localization::Get(L"npcap.website"), actionStyle, CRect(), this, NpcapWebsiteId);
+ for (CWnd* button : { &m_npcapAuthorize, &m_npcapWebsite }) button->SetFont(&m_uiFont);
  const CString logonTitle = Localization::Get(L"logon.title");
  m_logonCheck.SetWindowText(logonTitle);
  m_logonTitle.Create(logonTitle, child | SS_NOPREFIX, CRect(), this, LogonTitleId);
@@ -108,6 +119,7 @@ BOOL CPage5::OnInitDialog()
  m_logonPath.SetFont(&m_smallFont);
  m_logonDetail.SetFont(&m_smallFont);
  if (m_projectTooltip.GetSafeHwnd()) {
+  m_projectTooltip.AddTool(&m_npcapStatus, L" ");
   m_projectTooltip.AddTool(&m_logonCheck, L" ");
   m_projectTooltip.AddTool(&m_logonProfile, L" ");
   m_projectTooltip.AddTool(&m_logonPath, L" ");
@@ -131,7 +143,8 @@ BOOL CPage5::OnInitDialog()
  // WS_CLIPCHILDREN excludes the entire card rectangle from background erase,
  // leaving pixels from the previously visible page inside the cards.
  ModifyStyle(WS_CLIPCHILDREN, WS_VSCROLL);
-	LayoutAboutPage();
+ m_npcapProxy = GetGlobalProxyInstance();
+ RefreshNpcap();
 	return TRUE;
 }
 
@@ -144,6 +157,8 @@ BOOL CPage5::PreTranslateMessage(MSG* message)
 }
 
 BEGIN_MESSAGE_MAP(CPage5, CModernDialog)
+ ON_BN_CLICKED(NpcapAuthorizeId, &CPage5::OnNpcapAuthorize)
+ ON_BN_CLICKED(NpcapWebsiteId, &CPage5::OnNpcapWebsite)
  ON_BN_CLICKED(IDC_LOGON_STARTUP, &CPage5::OnLogonClick)
  ON_WM_VSCROLL()
  ON_WM_MOUSEWHEEL()
@@ -204,6 +219,55 @@ void CPage5::RefreshLogonStartup()
     }
     m_logonDetail.SetWindowText(detail);
     LayoutAboutPage();
+}
+
+void CPage5::RefreshNpcap(NpcapAction action)
+{
+    if (!m_npcapStatus.GetSafeHwnd() || m_checkingNpcap) return;
+    // An interactive authorization can reactivate the main window during this call.
+    m_checkingNpcap = true;
+    char detail[512] = {};
+    const NpcapStatus status = m_npcapProxy ? m_npcapProxy->ConfigureNpcap(action, detail, sizeof(detail)) : NpcapStatus::Failed;
+    m_checkingNpcap = false;
+    LPCTSTR key = L"npcap.failed";
+    switch (status) {
+    case NpcapStatus::Unsupported: key = L"npcap.unsupported"; break;
+    case NpcapStatus::Missing: key = L"npcap.missing"; break;
+    case NpcapStatus::Ready: key = L"npcap.ready"; break;
+    case NpcapStatus::NeedsAuthorization: key = L"npcap.permission"; break;
+    case NpcapStatus::Denied: key = L"npcap.denied"; break;
+    case NpcapStatus::Cancelled: key = L"npcap.cancelled"; break;
+    case NpcapStatus::Installed:
+    case NpcapStatus::Failed: break;
+    }
+    CString subtitle = Localization::Get(key);
+    CString error(detail);
+    error.Trim();
+    m_npcapErrorText.Empty();
+    if (!error.IsEmpty()) {
+        m_npcapErrorText = subtitle + L" " + error;
+        subtitle = m_npcapErrorText;
+        subtitle.Replace(L"\r\n", L" ");
+        subtitle.Replace(L'\r', L' ');
+        subtitle.Replace(L'\n', L' ');
+        subtitle.Replace(L'\t', L' ');
+    }
+    m_npcapStatus.ModifyStyle(SS_ELLIPSISMASK, error.IsEmpty() ? 0 : SS_ENDELLIPSIS);
+    m_npcapStatus.SetWindowText(subtitle);
+    const bool needsAuthorization = status == NpcapStatus::NeedsAuthorization || status == NpcapStatus::Denied || status == NpcapStatus::Cancelled;
+    m_npcapAuthorize.ShowWindow(needsAuthorization ? SW_SHOWNA : SW_HIDE);
+    m_npcapWebsite.ShowWindow(status == NpcapStatus::Missing ? SW_SHOWNA : SW_HIDE);
+    LayoutAboutPage();
+}
+
+void CPage5::OnNpcapAuthorize()
+{
+    RefreshNpcap(NpcapAction::AuthorizeAndEnable);
+}
+
+void CPage5::OnNpcapWebsite()
+{
+    ShellExecute(m_hWnd, L"open", L"https://npcap.com/#download", nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 void CPage5::OnLogonClick()
@@ -312,6 +376,7 @@ BOOL CPage5::UsesSecondaryText(UINT controlId) const
 	switch (controlId)
 	{
 	case LogonPathId:
+	case NpcapStatusId:
 	case LogonSubtitleId:
 	case LogonDetailId:
 	case IDC_STATIC_ABOUT_VERSION:
@@ -355,10 +420,10 @@ void CPage5::LayoutAboutPage()
   CClientDC dc(this); CFont* old = dc.SelectObject(&m_uiFont);
   int w = max(S(92), dc.GetTextExtent(label).cx + S(24)); dc.SelectObject(old); return w;
  };
- auto detailHeight = [&](UINT id, int available) {
+ auto textHeight = [&](UINT id, int available, CFont* font = nullptr) {
   CString text; GetDlgItemText(id, text);
   if (text.IsEmpty()) return 0;
-  CClientDC dc(this); CFont* old = dc.SelectObject(&m_smallFont);
+  CClientDC dc(this); CFont* old = dc.SelectObject(font ? font : &m_smallFont);
   CRect bounds(0, 0, max(1, available), 0);
   dc.DrawText(text, bounds, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
   dc.SelectObject(old); return max(S(18), bounds.Height());
@@ -369,7 +434,7 @@ void CPage5::LayoutAboutPage()
   const int actions = firstW + gap + secondW;
   const bool stacked = inner - actions - S(10) < S(210);
   const int labelW = stacked ? inner : inner - actions - S(10);
-  const int descriptionH = path ? S(18) : detailHeight(detail, labelW);
+  const int descriptionH = path ? S(18) : textHeight(detail, labelW);
   const int rowH = max(S(44), S(24) + descriptionH + S(4));
   place(title, x + pad, y + S(4), labelW, S(20));
   place(detail, x + pad, y + S(24), labelW, descriptionH);
@@ -390,7 +455,7 @@ void CPage5::LayoutAboutPage()
  place(0x2530, x, cardTop, width, y - cardTop);
  y += S(10); cardTop = y; y += titleH;
  const int toggleWidth = S(32), labelWidth = max(1, inner - toggleWidth - gap);
- const int subtitleHeight = detailHeight(LogonSubtitleId, labelWidth);
+ const int subtitleHeight = textHeight(LogonSubtitleId, labelWidth);
  const int rowHeight = S(22) + subtitleHeight;
  place(LogonTitleId, x + pad, y, labelWidth, S(22));
  place(LogonSubtitleId, x + pad, y + S(22), labelWidth, subtitleHeight);
@@ -408,18 +473,51 @@ void CPage5::LayoutAboutPage()
  place(LogonProfileId, x + pad, y, profileWidth, summaryHeight);
  place(LogonPathId, x + pad + pathOffset, y, inner - pathOffset, summaryHeight);
  y += summaryHeight;
- const int statusHeight = detailHeight(LogonDetailId, inner);
+ const int statusHeight = textHeight(LogonDetailId, inner);
  place(LogonDetailId, x + pad, y, inner, statusHeight);
  y += statusHeight;
  divider(StartupDividerId);
  const int guardButtonW = min(inner, buttonWidth(5));
  const int guardLabelW = max(1, inner - guardButtonW - gap);
- const int guardH = max(buttonH, S(22) + detailHeight(GuardDetailId, guardLabelW));
+ const int guardH = max(buttonH, S(22) + textHeight(GuardDetailId, guardLabelW));
  place(GuardTitleId, x + pad, y, guardLabelW, S(22));
  place(GuardDetailId, x + pad, y + S(22), guardLabelW, guardH - S(22));
  place(0x2505, right - guardButtonW, y + (guardH - buttonH) / 2, guardButtonW, buttonH);
  y += guardH;
  divider(GuardDividerId);
+ int actionW = 0;
+ if ((m_npcapWebsite.GetStyle() | m_npcapAuthorize.GetStyle()) & WS_VISIBLE) {
+  CFont* oldFont = dc.SelectObject(&m_uiFont);
+  CString website, authorize;
+  m_npcapWebsite.GetWindowText(website);
+  m_npcapAuthorize.GetWindowText(authorize);
+  actionW = min(inner, max(dc.GetTextExtent(website).cx, dc.GetTextExtent(authorize).cx) + S(28));
+  dc.SelectObject(oldFont);
+ }
+ const int npcapTextW = actionW ? max(1, inner - actionW - gap) : inner;
+ const int npcapTitleH = max(S(22), textHeight(NpcapTitleId, npcapTextW, &m_uiFont));
+ int npcapStatusH;
+ LPCTSTR overflowTip = L"";
+ if (m_npcapErrorText.IsEmpty()) {
+  npcapStatusH = textHeight(NpcapStatusId, npcapTextW);
+ } else {
+  CFont* oldFont = dc.SelectObject(&m_smallFont);
+  const CSize size = dc.GetTextExtent(m_npcapErrorText);
+  dc.SelectObject(oldFont);
+  npcapStatusH = max(S(18), size.cy);
+  if (size.cx > npcapTextW || m_npcapErrorText.FindOneOf(L"\r\n\t") >= 0)
+   overflowTip = m_npcapErrorText;
+ }
+ if (m_projectTooltip.GetSafeHwnd())
+  m_projectTooltip.UpdateTipText(overflowTip, &m_npcapStatus);
+ const int npcapRowH = max(npcapTitleH + npcapStatusH, actionW ? buttonH : 0);
+ place(NpcapTitleId, x + pad, y, npcapTextW, npcapTitleH);
+ place(NpcapStatusId, x + pad, y + npcapTitleH, npcapTextW, npcapStatusH);
+ if (actionW) {
+  for (UINT id : { NpcapWebsiteId, NpcapAuthorizeId })
+   place(id, right - actionW, y + (npcapRowH - buttonH) / 2, actionW, buttonH);
+ }
+ y += npcapRowH + S(4) + gap;
  place(IDC_STATIC_LANGUAGE_LABEL, x + pad, y + S(12), inner - S(190), S(20));
  place(IDC_COMBO_LANGUAGE, right - S(172), y + S(7), S(172), S(200));
  m_languageCombo.SetItemHeight(-1, S(UiTheme::ComboSelectionHeightDip));

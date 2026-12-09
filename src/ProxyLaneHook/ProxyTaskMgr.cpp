@@ -376,12 +376,26 @@ BOOL CProxyUDPTaskMgr::IsUdpPermanentlyUnsupported() const
 		UdpAssociationPolicy::CAPABILITY_UNSUPPORTED;
 }
 
+void CProxyUDPTaskMgr::UpdatePeer(const PRCClient& client)
+{
+	CTSList<CUdpProxyTask*>::critical lock = m_tasklist;
+	for (auto task : m_tasklist)
+	{
+		const auto& owner = task->m_PRCClient;
+		if (owner.dwPid == client.dwPid && owner.processCreateTime == client.processCreateTime &&
+			owner.socketGeneration == client.socketGeneration && owner.s == client.s)
+			task->m_udpUnconnected = (client.routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) != 0;
+	}
+}
+
 BOOL CProxyUDPTaskMgr::OnNewTask(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo)
 {
 	if (!lpPRCClient || !lpProxyInfo)
 		return FALSE;
 	if (!DohPolicy::Intercept(*lpPRCClient, *lpProxyInfo) && !CanStartUdpAssociation(lpProxyInfo))
 		return FALSE;
+	// Refresh existing associations before taking the non-recursive task-list lock.
+	UpdatePeer(*lpPRCClient);
 	CTSList<CUdpProxyTask*>::critical lc = m_tasklist;
 	for(list<CUdpProxyTask*>::iterator it = m_tasklist.begin(); it != m_tasklist.end(); )
 	{

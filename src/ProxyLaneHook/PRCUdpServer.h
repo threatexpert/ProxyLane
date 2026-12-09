@@ -11,6 +11,7 @@ class CPRCUdpServer
 	friend CProxyReceptionCentre;
 
 #define WM_PRC_REG_CLIENT WM_USER+0x32
+#define WM_PRC_UDP_PEER_CHANGED (WM_USER + 0x35)
 #define WM_PRC_UNREG_CLIENT WM_USER+0x34
 public:
 	CPRCUdpServer(CProxyReceptionCentre *pPRC);
@@ -22,6 +23,7 @@ public:
 
 	VOID OnTimer(UINT_PTR nIDEvent);
 	BOOL OnRegister(LPPRCClient lpPRCClient);
+	BOOL UpdatePeer(LPPRCClient client);
 	INT  OnUnregister(LPPRCClient lpPRCClient);
 	BOOL GetUDPPortState(UDPLocalProxyAddrInfo *pLPAI);
 

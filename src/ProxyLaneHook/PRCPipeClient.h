@@ -23,7 +23,8 @@ public:
 
 	BOOL PRCRegisterClient(LPPRCClient lpClientInfo);
 
-	BOOL PRCUnregisterClient(LPPRCClient lpClientInfo);
+	BOOL PRCUnregisterClient(LPPRCClient client) { return NotifyClientChange(PRCPD_UNREGISTER_CLIENT, client); }
+	BOOL PRCUpdateUdpPeer(LPPRCClient client) { return NotifyClientChange(PRCPD_UDP_PEER_CHANGED, client); }
 
 	BOOL PRCCanProxyMe(LPPRCClientInfo lpCI);
 
@@ -44,6 +45,7 @@ public:
 	BOOL PRCLogBlockedUDP(const HookBlockedUdpInfo& info);
 
 private:
+	BOOL NotifyClientChange(DWORD action, LPPRCClient client);
 
 	CString m_szFullPipename;
 	HANDLE m_hPipe;

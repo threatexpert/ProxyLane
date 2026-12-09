@@ -570,6 +570,7 @@ void CProxyLaneDlg::DoDataExchange(CDataExchange* pDX)
 }
 
 BEGIN_MESSAGE_MAP(CProxyLaneDlg, CModernDialog)
+	ON_WM_ACTIVATEAPP()
 	ON_WM_SYSCOMMAND()
 	ON_WM_PAINT()
 	ON_WM_QUERYDRAGICON()
@@ -593,6 +594,14 @@ END_MESSAGE_MAP()
 
 
 // CProxyLaneDlg 消息处理程序
+
+void CProxyLaneDlg::OnActivateApp(BOOL active, DWORD threadId)
+{
+	CModernDialog::OnActivateApp(active, threadId);
+	CPage5* settings = m_MainTab.GetPage5();
+	if (active && settings->GetSafeHwnd() && settings->IsWindowVisible())
+		settings->RefreshNpcap();
+}
 
 LRESULT CProxyLaneDlg::OnPreloadApplications(WPARAM, LPARAM)
 {

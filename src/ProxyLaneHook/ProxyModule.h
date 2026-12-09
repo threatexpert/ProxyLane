@@ -6,6 +6,7 @@
 
 #pragma once
 #include "ProxyTestProgress.h"
+#include "NpcapControl.h"
 
 #include "structinfo.h"
 #include <vector>
@@ -56,6 +57,7 @@ public:
 	virtual IProxyTlsControl* GetTlsControl() = 0;
 	virtual IProxyMonitor* GetMonitorInstance() = 0;
 	virtual IProxyProcessRegistry* GetProcessRegistry() = 0;
+	virtual NpcapStatus ConfigureNpcap(NpcapAction action, char* detail, size_t capacity) = 0;
 };
 
 class IProxyTlsControl

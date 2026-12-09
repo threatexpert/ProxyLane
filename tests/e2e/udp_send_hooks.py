@@ -12,6 +12,9 @@ def run(host, mode):
         "fakeip-custom": ((name, 9999, 3), (name, 18888, 3), 120),
         "fakeip6": ((name, 9999, 3), None, 120),
         "normal": (None, None, 120),
+        "npcap": (None, None, 10),
+        "npcap-bound": (None, None, 10),
+        "npcap-fakeip": ((name, 9999, 3), None, 3),
         "fakeip-unmapped": (("198.18.255.254", 9999, 1), ("198.18.255.254", 18888, 1), 1),
         "fakeip-dns-no-replace": ((name, 53, 3), (name, 53, 3), 1),
         "fakeip-dns-replace": (("8.8.8.8", 53, 1), ("8.8.8.8", 53, 1), 2),
@@ -37,6 +40,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", required=True)
     parser.add_argument("--doh", action="store_true")
+    parser.add_argument("--npcap", action="store_true")
     args = parser.parse_args()
     isolate_controller()
     for mode in ["loopback", "loopback-lan-off", "loopback-blocked", "fakeip", "fakeip6", "fakeip-legacy", "fakeip-custom",
@@ -44,6 +48,11 @@ if __name__ == "__main__":
                  "fakeip-dns-no-replace", "normal", "blocked", "doh-blocked",
                  "ipv6-blocked", "mdns-blocked"]:
         run(args.host, mode)
+    if args.npcap:
+        for mode in ["npcap", "npcap-bound", "npcap-fakeip"]:
+            run(args.host, mode)
+        if args.doh:
+            run(args.host, "doh-local-npcap")
     if args.doh:
         for mode in ["doh-local", "doh-fakeip", "doh-fakeip-legacy", "doh-fakeip-custom", "doh-fakeip-direct"]:
             run(args.host, mode)
