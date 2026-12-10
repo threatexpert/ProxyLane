@@ -200,6 +200,59 @@ static void CheckUdpEchoOnce(const _SockAddr& target) {
     closesocket(s);
 }
 
+static SOCKET BoundUdp(WORD port) {
+    SOCKET s = Socket(true);
+    DWORD timeout = 3000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+    _SockAddr local = {}; local.SetIP("0.0.0.0"); local.SetPort(port);
+    Check(bind(s, &local, local.Size()) == 0, "bind fixed UDP port");
+    return s;
+}
+
+static _SockAddr ReceiveExact(SOCKET s, const char* expected, const char* what) {
+    char reply[128]; _SockAddr source = {}; int size = sizeof(source);
+    const int length = (int)strlen(expected);
+    Check(recvfrom(s, reply, sizeof(reply), 0, &source, &size) == length &&
+        !memcmp(reply, expected, length), what);
+    return source;
+}
+
+static _SockAddr Exchange(SOCKET s, const _SockAddr& target, const char* data) {
+    Check(sendto(s, data, (int)strlen(data), 0, &target, target.Size()) == (int)strlen(data), "rebind send");
+    return ReceiveExact(s, data, "rebind echo");
+}
+
+// A tool closes its UDP socket and binds a new one to the same local port.
+// Within the grace period the first send keeps the SOCKS5 association (and so
+// the proxy relay port); the fixture checks relay identity per datagram.
+static void CheckSocketRebind(const _SockAddr& target) {
+    SOCKET first = BoundUdp(0);
+    _SockAddr local = {}; int localSize = sizeof(local);
+    Check(getsockname(first, &local, &localSize) == 0, "fixed UDP port");
+    const WORD port = (WORD)local.GetPort();
+    const _SockAddr route = Exchange(first, target, "rebind-1");
+    closesocket(first);
+
+    SOCKET second = BoundUdp(port);
+    Check(Exchange(second, target, "rebind-2") == route, "re-created socket keeps the local route");
+    // The fixture echoes this one late, while no application socket exists.
+    Check(sendto(second, "delay:held", 10, 0, &target, target.Size()) == 10, "delayed echo request");
+    closesocket(second);
+    Sleep(700);
+
+    SOCKET third = BoundUdp(port);
+    Check(sendto(third, "rebind-3", 8, 0, &target, target.Size()) == 8, "takeover send");
+    ReceiveExact(third, "delay:held", "reply held during the gap reaches the new socket");
+    ReceiveExact(third, "rebind-3", "takeover echo");
+    closesocket(third);
+
+    Sleep(3000);  // Past the 1500 ms grace and the 1 s maintenance tick.
+    SOCKET fourth = BoundUdp(port);
+    Exchange(fourth, target, "rebind-4");
+    closesocket(fourth);
+    printf("PASS socket re-creation on port %u\n", port);
+}
+
 static void CheckDohRefusal(const _SockAddr& target) {
     queryName = "1.99.168.192.in-addr.arpa";
     const unsigned id = 0x4400;
@@ -439,6 +492,8 @@ int main(int argc, char** argv) {
                 CheckUdpEchoOnce(unmapped);
             }
         }
+    } else if (settings.mode == "rebind") {
+        CheckSocketRebind(target);
     } else if (settings.mode == "normal") {
         CheckFakeDns();
         for (int i = 0; i < 3; ++i) Check(SendError(i, target) == nativeErrors[i], "sendto retains native argument errors");

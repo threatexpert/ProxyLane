@@ -61,6 +61,25 @@ int main()
 	assert(UdpAssociationPolicy::ShouldEnterDormant(
 		0x00000020, 0xfffffff0, 0x30, FALSE));
 
+	// Closed-socket grace: only a live association is worth keeping.
+	assert(UdpAssociationPolicy::ShouldPreserveAfterSocketClose(
+		UdpAssociationPolicy::UPSTREAM_READY));
+	assert(UdpAssociationPolicy::ShouldPreserveAfterSocketClose(
+		UdpAssociationPolicy::UPSTREAM_ASSOCIATING));
+	assert(!UdpAssociationPolicy::ShouldPreserveAfterSocketClose(
+		UdpAssociationPolicy::UPSTREAM_ROUTE_RESERVED));
+	assert(!UdpAssociationPolicy::ShouldPreserveAfterSocketClose(
+		UdpAssociationPolicy::UPSTREAM_DORMANT));
+	assert(!UdpAssociationPolicy::ShouldPreserveAfterSocketClose(
+		UdpAssociationPolicy::UPSTREAM_RECONNECT_WAIT));
+	assert(!UdpAssociationPolicy::ShouldPreserveAfterSocketClose(
+		UdpAssociationPolicy::UPSTREAM_CLOSING));
+	assert(UdpAssociationPolicy::SOCKET_REUSE_GRACE == 1500);
+	assert(!UdpAssociationPolicy::IsSocketReuseGraceExpired(1000 + 1499, 1000));
+	assert(UdpAssociationPolicy::IsSocketReuseGraceExpired(1000 + 1500, 1000));
+	assert(!UdpAssociationPolicy::IsSocketReuseGraceExpired(0x00000100, 0xfffffc00));
+	assert(UdpAssociationPolicy::IsSocketReuseGraceExpired(0x000001dc, 0xfffffc00));
+
 	DWORD mdns4 = 0;
 	BYTE *mdns4Bytes = reinterpret_cast<BYTE *>(&mdns4);
 	mdns4Bytes[0] = 224;

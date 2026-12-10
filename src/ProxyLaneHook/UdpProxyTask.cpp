@@ -272,6 +272,12 @@ BOOL CUdpProxyTask::MatchesAssociation(const LPPRCClient lpPRCClient,
 		m_PRCClient.processCreateTime == lpPRCClient->processCreateTime &&
 		m_PRCClient.socketGeneration == lpPRCClient->socketGeneration &&
 		m_PRCClient.s == lpPRCClient->s &&
+		MatchesProxy(lpProxyInfo);
+}
+
+BOOL CUdpProxyTask::MatchesProxy(const LPProxyInfo lpProxyInfo)
+{
+	return lpProxyInfo &&
 		m_ProxyInfo.GetProxyType() == lpProxyInfo->GetProxyType() &&
 		m_ProxyInfo.nProxyPort == lpProxyInfo->nProxyPort &&
 		m_ProxyInfo.reserved == lpProxyInfo->reserved &&
@@ -282,6 +288,69 @@ BOOL CUdpProxyTask::MatchesAssociation(const LPPRCClient lpPRCClient,
 		strcmp(m_ProxyInfo.strTransportPsk.szbuf,
 			lpProxyInfo->strTransportPsk.szbuf) == 0 &&
 		_stricmp(m_ProxyInfo.strProxyHost.szbuf, lpProxyInfo->strProxyHost.szbuf) == 0;
+}
+
+BOOL CUdpProxyTask::PreserveAfterSocketClose()
+{
+	// Only an established or establishing association has a relay port worth
+	// keeping; reserved, dormant or reconnecting tasks close as before.
+	if (m_socketClosed || !m_pServer ||
+		m_pServer->GetSocketHandle() == INVALID_SOCKET ||
+		!UdpAssociationPolicy::ShouldPreserveAfterSocketClose(m_upstreamState) ||
+		m_PRCClient.srcAddr.GetPort() == 0)
+		return FALSE;
+	m_socketClosed = true;
+	m_socketClosedAt = GetTickCount();
+	return TRUE;
+}
+
+BOOL CUdpProxyTask::CanAdoptSocket(const LPPRCClient lpPRCClient,
+	const LPProxyInfo lpProxyInfo)
+{
+	return m_socketClosed && lpPRCClient &&
+		m_upstreamState != UdpAssociationPolicy::UPSTREAM_CLOSING &&
+		m_PRCClient.dwPid == lpPRCClient->dwPid &&
+		m_PRCClient.processCreateTime == lpPRCClient->processCreateTime &&
+		m_PRCClient.srcAddr == lpPRCClient->srcAddr &&
+		MatchesProxy(lpProxyInfo);
+}
+
+VOID CUdpProxyTask::AdoptSocket(const LPPRCClient lpPRCClient)
+{
+	const ULONG_PTR oldSocket = (ULONG_PTR)m_PRCClient.s;
+	m_PRCClient.s = lpPRCClient->s;
+	m_PRCClient.socketGeneration = lpPRCClient->socketGeneration;
+	m_PRCClient.dwTid = lpPRCClient->dwTid;
+	m_udpUnconnected = (lpPRCClient->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) != 0;
+	for (UdpRouteList::iterator it = m_routes.begin(); it != m_routes.end(); ++it)
+	{
+		it->client.s = lpPRCClient->s;
+		it->client.socketGeneration = lpPRCClient->socketGeneration;
+	}
+	m_socketClosed = false;
+	m_lastActivity = GetTickCount();
+	PrintText(_T("UDP association kept for re-created socket: PID %d, local port %d, socket %Iu -> %Iu, held replies %d.\r\n"),
+		lpPRCClient->dwPid, lpPRCClient->srcAddr.GetPort(),
+		oldSocket, (ULONG_PTR)lpPRCClient->s, (int)m_heldReplies.size());
+
+	std::list<HeldReply> held;
+	held.swap(m_heldReplies);
+	m_heldReplyBytes = 0;
+	for (std::list<HeldReply>::iterator reply = held.begin(); reply != held.end(); ++reply)
+	{
+		if (m_upstreamState == UdpAssociationPolicy::UPSTREAM_CLOSING)
+			return;
+		for (UdpRouteList::iterator it = m_routes.begin(); it != m_routes.end(); ++it)
+		{
+			if (it->peer != reply->routePeer || !it->peer ||
+				it->peer->GetSocketHandle() == INVALID_SOCKET)
+				continue;
+			DeliverServerDatagram(*it, reply->data.empty() ? "" : &reply->data[0],
+				(int)reply->data.size(), reply->matched);
+			break;
+		}
+	}
+	FlushPendingReplies();
 }
 
 VOID CUdpProxyTask::OnPeerClosed(CPRCUdpPeer *pPeer, int errorCode)
@@ -491,6 +560,12 @@ VOID CUdpProxyTask::OnMaintenanceTimer()
 		return;
 	const DWORD now = GetTickCount();
     if (m_dohNoticeFailed) { CloseTask("DoH completion notification failed"); return; }
+	if (m_socketClosed &&
+		UdpAssociationPolicy::IsSocketReuseGraceExpired(now, m_socketClosedAt))
+	{
+		CloseTask("application socket closed");
+		return;
+	}
 	ExpirePendingDatagrams(now);
 	FlushPendingReplies();
 
@@ -498,7 +573,8 @@ VOID CUdpProxyTask::OnMaintenanceTimer()
 		m_upstreamState == UdpAssociationPolicy::UPSTREAM_ROUTE_RESERVED)
 		return;
 
-	BOOL hasPendingWork = !m_pending.empty() || !m_pendingReplies.empty();
+	BOOL hasPendingWork = m_socketClosed || !m_pending.empty() ||
+		!m_pendingReplies.empty();
 	if (UdpAssociationPolicy::ShouldEnterDormant(now, m_lastActivity,
 		UDP_ASSOCIATION_IDLE_TIMEOUT, hasPendingWork))
 	{
@@ -790,6 +866,27 @@ BOOL CUdpProxyTask::ForwardServerDatagram(_SockAddr source,
 }
 BOOL CUdpProxyTask::DeliverServerDatagram(UdpRoute& route,const char* data,int length, bool matched) {
     UdpRoute* selected=&route;
+	if (m_socketClosed)
+	{
+		const DWORD maxPackets = 64;
+		const DWORD maxBytes = 256 * 1024;
+		if ((DWORD)length > maxBytes)
+			return FALSE;
+		while (!m_heldReplies.empty() &&
+			(m_heldReplies.size() >= maxPackets ||
+			m_heldReplyBytes + length > maxBytes))
+		{
+			m_heldReplyBytes -= (DWORD)m_heldReplies.front().data.size();
+			m_heldReplies.pop_front();
+		}
+		HeldReply held;
+		held.routePeer = route.peer;
+		held.matched = matched;
+		held.data.assign(data, data + length);
+		m_heldReplyBytes += (DWORD)length;
+		m_heldReplies.push_back(std::move(held));
+		return TRUE;
+	}
 	_SockAddr application = selected->hasApplicationEndpoint ?
 		selected->applicationEndpoint : selected->client.srcAddr;
 	if (application.IsAny())
@@ -851,7 +948,7 @@ VOID CUdpProxyTask::FlushPendingReplies(CPRCUdpPeer *routePeer)
 			it = m_pendingReplies.erase(it);
 			continue;
 		}
-		if (routePeer && it->routePeer != routePeer)
+		if (m_socketClosed || (routePeer && it->routePeer != routePeer))
 		{
 			++it;
 			continue;
@@ -912,6 +1009,8 @@ VOID CUdpProxyTask::EndTask()
 	m_pendingBytes = 0;
 	m_pendingReplies.clear();
 	m_pendingReplyBytes = 0;
+	m_heldReplies.clear();
+	m_heldReplyBytes = 0;
 	if(m_pServer)
 	{
 		m_pServer->Close();
@@ -926,6 +1025,8 @@ VOID CUdpProxyTask::CloseTask(const char* reason)
 	m_upstreamState = UdpAssociationPolicy::UPSTREAM_CLOSING;
 	m_pendingReplies.clear();
 	m_pendingReplyBytes = 0;
+	m_heldReplies.clear();
+	m_heldReplyBytes = 0;
 	for (UdpRouteList::iterator it = m_routes.begin(); it != m_routes.end(); ++it)
 	{
         it->doh.reset(); it->dohPending.clear(); it->dohPendingBytes = 0;

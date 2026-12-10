@@ -12,6 +12,7 @@ def run(host, mode):
         "fakeip-custom": ((name, 9999, 3), (name, 18888, 3), 120),
         "fakeip6": ((name, 9999, 3), None, 120),
         "normal": (None, None, 120),
+        "rebind": (None, None, 5),
         "npcap": (None, None, 10),
         "npcap-bound": (None, None, 10),
         "npcap-fakeip": ((name, 9999, 3), None, 3),
@@ -31,6 +32,12 @@ def run(host, mode):
         tcp = [request for request in proxy.requests if request[0] != "udp"]
         assert tcp == ([tcp_target] * (2 if count == 2 else 1) if tcp_target else []), tcp
         assert not proxy.errors, proxy.errors
+        if mode == "rebind":
+            # Sockets re-created within the grace period keep one relay port;
+            # after it expires, the next socket gets a new association.
+            assert len(proxy.associations) == 2, proxy.associations
+            first, second = proxy.associations
+            assert proxy.udp_relays == [first] * 4 + [second], (proxy.associations, proxy.udp_relays)
         print("PASS", mode, len(packets), "upstream datagrams", flush=True)
     finally:
         proxy.listener.close()
@@ -45,7 +52,7 @@ if __name__ == "__main__":
     isolate_controller()
     for mode in ["loopback", "loopback-lan-off", "loopback-blocked", "fakeip", "fakeip6", "fakeip-legacy", "fakeip-custom",
                  "fakeip-unmapped", "fakeip-disabled", "fakeip-dns-replace", "fakeip-dns-configured",
-                 "fakeip-dns-no-replace", "normal", "blocked", "doh-blocked",
+                 "fakeip-dns-no-replace", "normal", "rebind", "blocked", "doh-blocked",
                  "ipv6-blocked", "mdns-blocked"]:
         run(args.host, mode)
     if args.npcap:

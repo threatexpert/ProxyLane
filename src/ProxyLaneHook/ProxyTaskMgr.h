@@ -92,6 +92,8 @@ private:
 	VOID FlushUdpCapabilitySummary();
 	VOID RegisterRoutePort(const LPPRCClient lpPRCClient);
 	VOID ClearTaskPortStates(CUdpProxyTask *pTask);
+	BOOL AdoptClosedSocketTask(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo,
+		BOOL requireRoute);
 	CTSList<CUdpProxyTask*> m_tasklist;
 
 

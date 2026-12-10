@@ -28,6 +28,9 @@ public:
 	BOOL HasRoute(const LPPRCClient lpPRCClient);
 	BOOL CanAcceptRoute(const LPPRCClient lpPRCClient);
 	BOOL MatchesAssociation(const LPPRCClient lpPRCClient, const LPProxyInfo lpProxyInfo);
+	BOOL PreserveAfterSocketClose();
+	BOOL CanAdoptSocket(const LPPRCClient lpPRCClient, const LPProxyInfo lpProxyInfo);
+	VOID AdoptSocket(const LPPRCClient lpPRCClient);
 
 	VOID OnPeerClosed(CPRCUdpPeer *pPeer, int errorCode);
 	VOID OnServerReady(CPRCUdpPeer *pPeer);
@@ -56,6 +59,20 @@ public:
 
 private:
 	bool m_udpUnconnected = false;
+	BOOL MatchesProxy(const LPProxyInfo lpProxyInfo);
+	// Set while the application socket is closed but the association is kept
+	// for a same-port replacement socket. Replies are held, never sent to the
+	// closed (possibly rebound by another process) local port.
+	bool m_socketClosed = false;
+	DWORD m_socketClosedAt = 0;
+	struct HeldReply
+	{
+		CPRCUdpPeer *routePeer;
+		bool matched;
+		std::vector<char> data;
+	};
+	std::list<HeldReply> m_heldReplies;
+	DWORD m_heldReplyBytes = 0;
     std::shared_ptr<CDohWakeup> m_dohWake;
     bool m_dohNoticeFailed = false;
 	VOID EnterServerDormant();

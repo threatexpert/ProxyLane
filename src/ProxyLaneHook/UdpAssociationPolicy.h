@@ -134,6 +134,23 @@ namespace UdpAssociationPolicy
 			(DWORD)(now - lastActivity) >= idleTimeout;
 	}
 
+	// After the application closes a UDP socket, an active association is kept
+	// briefly so a new socket of the same process bound to the same local
+	// endpoint can take it over on its first send and keep the proxy's relay
+	// port. Expiry is checked by the 1 s task maintenance timer.
+	const DWORD SOCKET_REUSE_GRACE = 1500;
+
+	inline BOOL ShouldPreserveAfterSocketClose(UpstreamState state)
+	{
+		return state == UPSTREAM_ASSOCIATING || state == UPSTREAM_READY;
+	}
+
+	inline BOOL IsSocketReuseGraceExpired(DWORD now, DWORD closedAt,
+		DWORD grace = SOCKET_REUSE_GRACE)
+	{
+		return (DWORD)(now - closedAt) >= grace;
+	}
+
 	inline BOOL IsMdnsDestination(ADDRESS_FAMILY family, DWORD ipv4,
 		const BYTE *ipv6, WORD port)
 	{

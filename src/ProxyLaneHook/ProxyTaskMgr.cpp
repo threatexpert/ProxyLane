@@ -429,6 +429,11 @@ BOOL CProxyUDPTaskMgr::OnNewTask(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInf
 		}
 	}
 
+	// A closed socket's association that already carried this destination:
+	// the replacement socket keeps the same relay port and route port.
+	if (AdoptClosedSocketTask(lpPRCClient, lpProxyInfo, TRUE))
+		return TRUE;
+
 	BOOL requiresSeparateAssociation = FALSE;
 	for(list<CUdpProxyTask*>::iterator it = m_tasklist.begin();
 		it != m_tasklist.end(); ++it)
@@ -446,6 +451,9 @@ BOOL CProxyUDPTaskMgr::OnNewTask(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInf
 		RegisterRoutePort(lpPRCClient);
 		return TRUE;
 	}
+
+	if (AdoptClosedSocketTask(lpPRCClient, lpProxyInfo, FALSE))
+		return TRUE;
 
 	CUdpProxyTask *pTask = new CUdpProxyTask(this);
 	if(pTask == NULL)
@@ -476,6 +484,28 @@ BOOL CProxyUDPTaskMgr::OnNewTask(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInf
 	return TRUE;
 }
 
+// Caller holds the task-list lock.
+BOOL CProxyUDPTaskMgr::AdoptClosedSocketTask(LPPRCClient lpPRCClient,
+	LPProxyInfo lpProxyInfo, BOOL requireRoute)
+{
+	for(list<CUdpProxyTask*>::iterator it = m_tasklist.begin();
+		it != m_tasklist.end(); ++it)
+	{
+		CUdpProxyTask *existing = *it;
+		if (!existing->CanAdoptSocket(lpPRCClient, lpProxyInfo))
+			continue;
+		if (requireRoute ? !existing->HasRoute(lpPRCClient)
+			: !existing->CanAcceptRoute(lpPRCClient))
+			continue;
+		if (!existing->AddRoute(lpPRCClient))
+			return FALSE;
+		existing->AdoptSocket(lpPRCClient);
+		RegisterRoutePort(lpPRCClient);
+		return TRUE;
+	}
+	return FALSE;
+}
+
 BOOL CProxyUDPTaskMgr::OnDeleteTask(CUdpProxyTask *pTask)
 {
 	CTSList<CUdpProxyTask*>::critical lc = m_tasklist;
@@ -504,8 +534,13 @@ INT  CProxyUDPTaskMgr::KillTasks(LPPRCClient lpPRCClient)
 			pObj->m_PRCClient.socketGeneration == lpPRCClient->socketGeneration &&
 			pObj->m_PRCClient.s == lpPRCClient->s)
 		{
-			ClearTaskPortStates(pObj);
-			pObj->CloseTask("application socket closed");
+			// Keep an active association (and its route port) for a short
+			// grace period so a same-port replacement socket can take it over.
+			if (!pObj->PreserveAfterSocketClose())
+			{
+				ClearTaskPortStates(pObj);
+				pObj->CloseTask("application socket closed");
+			}
 			nCount ++;
 		}
 	}
