@@ -61,18 +61,11 @@ private:
 	bool m_udpUnconnected = false;
 	BOOL MatchesProxy(const LPProxyInfo lpProxyInfo);
 	// Set while the application socket is closed but the association is kept
-	// for a same-port replacement socket. Replies are held, never sent to the
-	// closed (possibly rebound by another process) local port.
+	// for a same-port replacement socket. Replies keep going to the local port,
+	// like a NAT mapping: a bound replacement socket receives them even before
+	// its first send; with no socket bound, the system drops them.
 	bool m_socketClosed = false;
 	DWORD m_socketClosedAt = 0;
-	struct HeldReply
-	{
-		CPRCUdpPeer *routePeer;
-		bool matched;
-		std::vector<char> data;
-	};
-	std::list<HeldReply> m_heldReplies;
-	DWORD m_heldReplyBytes = 0;
     std::shared_ptr<CDohWakeup> m_dohWake;
     bool m_dohNoticeFailed = false;
 	VOID EnterServerDormant();
