@@ -229,6 +229,9 @@ void CPage5::RefreshNpcap(NpcapAction action)
     char detail[512] = {};
     const NpcapStatus status = m_npcapProxy ? m_npcapProxy->ConfigureNpcap(action, detail, sizeof(detail)) : NpcapStatus::Failed;
     m_checkingNpcap = false;
+    // The proxy page warns beside its UDP switch until Npcap is ready.
+    if (g_MainTab && g_MainTab->GetPage1()->GetSafeHwnd())
+        g_MainTab->GetPage1()->SetUdpNpcapWarning(status != NpcapStatus::Ready);
     LPCTSTR key = L"npcap.failed";
     switch (status) {
     case NpcapStatus::Unsupported: key = L"npcap.unsupported"; break;
