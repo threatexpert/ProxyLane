@@ -329,28 +329,9 @@ VOID CUdpProxyTask::AdoptSocket(const LPPRCClient lpPRCClient)
 	}
 	m_socketClosed = false;
 	m_lastActivity = GetTickCount();
-	PrintText(_T("UDP association kept for re-created socket: PID %d, local port %d, socket %Iu -> %Iu, held replies %d.\r\n"),
+	PrintText(_T("UDP association kept for re-created socket: PID %d, local port %d, socket %Iu -> %Iu.\r\n"),
 		lpPRCClient->dwPid, lpPRCClient->srcAddr.GetPort(),
-		oldSocket, (ULONG_PTR)lpPRCClient->s, (int)m_heldReplies.size());
-
-	std::list<HeldReply> held;
-	held.swap(m_heldReplies);
-	m_heldReplyBytes = 0;
-	for (std::list<HeldReply>::iterator reply = held.begin(); reply != held.end(); ++reply)
-	{
-		if (m_upstreamState == UdpAssociationPolicy::UPSTREAM_CLOSING)
-			return;
-		for (UdpRouteList::iterator it = m_routes.begin(); it != m_routes.end(); ++it)
-		{
-			if (it->peer != reply->routePeer || !it->peer ||
-				it->peer->GetSocketHandle() == INVALID_SOCKET)
-				continue;
-			DeliverServerDatagram(*it, reply->data.empty() ? "" : &reply->data[0],
-				(int)reply->data.size(), reply->matched);
-			break;
-		}
-	}
-	FlushPendingReplies();
+		oldSocket, (ULONG_PTR)lpPRCClient->s);
 }
 
 VOID CUdpProxyTask::OnPeerClosed(CPRCUdpPeer *pPeer, int errorCode)
@@ -866,27 +847,6 @@ BOOL CUdpProxyTask::ForwardServerDatagram(_SockAddr source,
 }
 BOOL CUdpProxyTask::DeliverServerDatagram(UdpRoute& route,const char* data,int length, bool matched) {
     UdpRoute* selected=&route;
-	if (m_socketClosed)
-	{
-		const DWORD maxPackets = 64;
-		const DWORD maxBytes = 256 * 1024;
-		if ((DWORD)length > maxBytes)
-			return FALSE;
-		while (!m_heldReplies.empty() &&
-			(m_heldReplies.size() >= maxPackets ||
-			m_heldReplyBytes + length > maxBytes))
-		{
-			m_heldReplyBytes -= (DWORD)m_heldReplies.front().data.size();
-			m_heldReplies.pop_front();
-		}
-		HeldReply held;
-		held.routePeer = route.peer;
-		held.matched = matched;
-		held.data.assign(data, data + length);
-		m_heldReplyBytes += (DWORD)length;
-		m_heldReplies.push_back(std::move(held));
-		return TRUE;
-	}
 	_SockAddr application = selected->hasApplicationEndpoint ?
 		selected->applicationEndpoint : selected->client.srcAddr;
 	if (application.IsAny())
@@ -948,7 +908,7 @@ VOID CUdpProxyTask::FlushPendingReplies(CPRCUdpPeer *routePeer)
 			it = m_pendingReplies.erase(it);
 			continue;
 		}
-		if (m_socketClosed || (routePeer && it->routePeer != routePeer))
+		if (routePeer && it->routePeer != routePeer)
 		{
 			++it;
 			continue;
@@ -1009,8 +969,6 @@ VOID CUdpProxyTask::EndTask()
 	m_pendingBytes = 0;
 	m_pendingReplies.clear();
 	m_pendingReplyBytes = 0;
-	m_heldReplies.clear();
-	m_heldReplyBytes = 0;
 	if(m_pServer)
 	{
 		m_pServer->Close();
@@ -1025,8 +983,6 @@ VOID CUdpProxyTask::CloseTask(const char* reason)
 	m_upstreamState = UdpAssociationPolicy::UPSTREAM_CLOSING;
 	m_pendingReplies.clear();
 	m_pendingReplyBytes = 0;
-	m_heldReplies.clear();
-	m_heldReplyBytes = 0;
 	for (UdpRouteList::iterator it = m_routes.begin(); it != m_routes.end(); ++it)
 	{
         it->doh.reset(); it->dohPending.clear(); it->dohPendingBytes = 0;

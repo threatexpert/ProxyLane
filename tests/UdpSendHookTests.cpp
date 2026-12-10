@@ -235,15 +235,16 @@ static void CheckSocketRebind(const _SockAddr& target) {
 
     SOCKET second = BoundUdp(port);
     Check(Exchange(second, target, "rebind-2") == route, "re-created socket keeps the local route");
-    // The fixture echoes this one late, while no application socket exists.
-    Check(sendto(second, "delay:held", 10, 0, &target, target.Size()) == 10, "delayed echo request");
+    // The fixture echoes this one late, after the socket is re-created.
+    Check(sendto(second, "delay:kept", 10, 0, &target, target.Size()) == 10, "delayed echo request");
     closesocket(second);
-    Sleep(700);
 
+    // Like a NAT mapping, the kept association delivers to the bound port
+    // before the replacement socket has sent anything.
     SOCKET third = BoundUdp(port);
-    Check(sendto(third, "rebind-3", 8, 0, &target, target.Size()) == 8, "takeover send");
-    ReceiveExact(third, "delay:held", "reply held during the gap reaches the new socket");
-    ReceiveExact(third, "rebind-3", "takeover echo");
+    Check(ReceiveExact(third, "delay:kept", "reply reaches a bound socket before its first send") == route,
+        "pre-send reply keeps the local route");
+    Check(Exchange(third, target, "rebind-3") == route, "takeover keeps the local route");
     closesocket(third);
 
     Sleep(3000);  // Past the 1500 ms grace and the 1 s maintenance tick.
