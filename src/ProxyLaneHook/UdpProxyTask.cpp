@@ -749,7 +749,14 @@ BOOL CUdpProxyTask::ForwardClientDatagram(CPRCUdpPeer *routePeer,
 			if (!it->firstDatagramLogged)
 			{
 				it->firstDatagramLogged = TRUE;
-				LogUdpFirstDatagram(m_pTaskmgr->m_pPRC, &it->client,
+				// The route keeps the registration snapshot, taken before a native
+				// connect(); log the socket's current state instead.
+				PRCClient logged = it->client;
+				if (m_udpUnconnected)
+					logged.routingFlags |= PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+				else
+					logged.routingFlags &= ~PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+				LogUdpFirstDatagram(m_pTaskmgr->m_pPRC, &logged,
 					&m_ProxyInfo);
                 it->quicTarget=target;
                 it->quic=CQuicBridge::Open(this,routePeer,it->client,data,length);
@@ -856,6 +863,11 @@ BOOL CUdpProxyTask::DeliverServerDatagram(UdpRoute& route,const char* data,int l
 		(route.client.srcAddr.IsAny() || route.client.srcAddr.SameAddress(application)) &&
 		m_pTaskmgr->m_pPRC->m_pGlobalProxy->UdpReplies().Deliver(route.client.dstAddr, application, data, length))
 	{
+		if (!route.npcapReplyLogged)
+		{
+			route.npcapReplyLogged = true;
+			LogUdpNpcapReply(m_pTaskmgr->m_pPRC, &route.client);
+		}
 		m_pTaskmgr->m_pPRC->RecordTraffic(true, length);
 		return TRUE;
 	}

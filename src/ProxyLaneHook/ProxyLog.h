@@ -45,6 +45,7 @@ void LogConnectionEvent(IProxyLog::ConnectionEvent event, const LPPRCClient clie
 	LPCWSTR processName);
 void LogUdpFirstDatagram(CProxyReceptionCentre *receptionCentre,
 	const LPPRCClient lpC, const LPProxyInfo lpPI);
+void LogUdpNpcapReply(CProxyReceptionCentre *receptionCentre, const LPPRCClient lpC);
 void LogDnsRedirect(const LPPRCClient lpC, LPCWSTR processName,
     CProxyReceptionCentre* receptionCentre = NULL);
 void LogProxyFailure(CProxyReceptionCentre* receptionCentre, const LPPRCClient client,

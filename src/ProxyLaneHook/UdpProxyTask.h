@@ -79,6 +79,7 @@ private:
 		_SockAddr applicationEndpoint;
 		BOOL hasApplicationEndpoint;
 		BOOL firstDatagramLogged;
+		bool npcapReplyLogged = false;
 		std::shared_ptr<CProtocolTap> capture;
         std::shared_ptr<CQuicBridge> quic;
         bool quicRetired = false;

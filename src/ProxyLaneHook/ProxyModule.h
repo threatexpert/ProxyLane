@@ -214,7 +214,9 @@ public:
 		TASK_FAILED,
 		SETTINGS_FAILED,
 		IPV6_BLOCKED,
-		UDP_BLOCKED
+		UDP_BLOCKED,
+		// First reply on a UDP route delivered through Npcap with its original source.
+		UDP_REPLY_NPCAP
 	};
 	enum ConnectionStage
 	{

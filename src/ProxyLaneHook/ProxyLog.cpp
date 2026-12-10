@@ -197,6 +197,17 @@ void LogUdpFirstDatagram(CProxyReceptionCentre *receptionCentre,
 	LogDnsRedirect(lpC, processName);
 }
 
+void LogUdpNpcapReply(CProxyReceptionCentre *receptionCentre, const LPPRCClient lpC)
+{
+	if (!lpC)
+		return;
+
+	WCHAR processPath[MAX_PATH];
+	LPWSTR processName = GetLogProcessName(receptionCentre, lpC->dwPid,
+		processPath, _countof(processPath));
+	LogConnectionEvent(IProxyLog::UDP_REPLY_NPCAP, lpC, processName);
+}
+
 static CString FormatLogEndpoint(const _SockAddr& address, bool includePort = true)
 {
 	TCHAR text[INET6_ADDRSTRLEN] = { 0 };
