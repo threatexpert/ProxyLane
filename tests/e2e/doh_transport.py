@@ -49,6 +49,8 @@ class Proxy:
         self.udp_target = udp_target
         self.tcp_target = tcp_target
         self.requests = []
+        self.associations = []  # relay port of each UDP ASSOCIATE
+        self.udp_relays = []    # relay port that carried each datagram
         self.errors = []
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
@@ -84,7 +86,9 @@ class Proxy:
                     if cmd == 3:
                         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
                             udp.bind(("127.0.0.1", 0))
-                            peer.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01" + struct.pack("!H", udp.getsockname()[1]))
+                            relay = udp.getsockname()[1]
+                            self.associations.append(relay)
+                            peer.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01" + struct.pack("!H", relay))
                             while True:
                                 ready, _, _ = select.select([udp, peer], [], [], 15)
                                 if peer in ready or not ready:
@@ -103,6 +107,10 @@ class Proxy:
                                         assert socket.inet_ntop(socket.AF_INET, packet[4:end]) == name
                                     assert struct.unpack("!H", packet[end:end+2])[0] == target_port
                                 self.requests.append(("udp", packet[3]))
+                                self.udp_relays.append(relay)
+                                payload = packet[{1: 10, 4: 22}.get(packet[3], 7 + packet[4]):]
+                                if payload.startswith(b"delay:"):
+                                    time.sleep(0.4)
                                 udp.sendto(packet, source)
                     assert cmd == 1
                 else:
