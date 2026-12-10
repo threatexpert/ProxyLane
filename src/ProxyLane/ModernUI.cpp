@@ -1003,6 +1003,20 @@ namespace
 			const Gdiplus::REAL hubRadius = max(stroke * 1.1f, 107.0f * unit);
 			graphics.FillEllipse(&hub, px(531) - hubRadius, py(695) - hubRadius, hubRadius * 2, hubRadius * 2);
 		}
+		else if (icon == CModernButton::ICON_WARNING)
+		{
+			// Rounded triangle with an exclamation mark.
+			const Gdiplus::REAL inset = stroke / 2;
+			const Gdiplus::PointF triangle[] = {
+				Gdiplus::PointF(x + w / 2, y + inset + h * 0.04f),
+				Gdiplus::PointF(x + w - inset, y + h - inset - h * 0.04f),
+				Gdiplus::PointF(x + inset, y + h - inset - h * 0.04f) };
+			graphics.DrawPolygon(&pen, triangle, 3);
+			graphics.DrawLine(&pen, x + w / 2, y + h * 0.40f, x + w / 2, y + h * 0.60f);
+			Gdiplus::SolidBrush dot(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
+			const Gdiplus::REAL dotRadius = stroke * 0.65f;
+			graphics.FillEllipse(&dot, x + w / 2 - dotRadius, y + h * 0.76f - dotRadius, dotRadius * 2, dotRadius * 2);
+		}
 	}
 }
 
@@ -1089,9 +1103,12 @@ void CModernButton::DrawItem(LPDRAWITEMSTRUCT info)
 		// Centre icon and caption as one group.
 		const int iconSize = UiTheme::ScaleForWindow(m_hWnd, 14);
 		const int captionWidth = dc.GetTextExtent(caption).cx;
-		const int groupLeft = max(rect.left + 2, rect.CenterPoint().x - (IconWidth() + captionWidth) / 2);
+		const int groupWidth = caption.IsEmpty() ? iconSize : IconWidth() + captionWidth;
+		const int groupLeft = max(rect.left + 2, rect.CenterPoint().x - groupWidth / 2);
 		const int iconTop = rect.top + (rect.Height() - iconSize) / 2;
-		DrawButtonIcon(dc.m_hDC, m_icon, CRect(groupLeft, iconTop, groupLeft + iconSize, iconTop + iconSize), text,
+		// Amber, in the hue of the warning status tone, so it reads as a caution sign.
+		const COLORREF iconColor = m_icon == ICON_WARNING && !disabled ? RGB(217, 119, 6) : text;
+		DrawButtonIcon(dc.m_hDC, m_icon, CRect(groupLeft, iconTop, groupLeft + iconSize, iconTop + iconSize), iconColor,
 			max(1.5f, UiTheme::ScaleForWindow(m_hWnd, 16) / 10.0f));
 		textRect.left = groupLeft + IconWidth();
 		dc.DrawText(caption, textRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);

@@ -105,6 +105,38 @@ int wmain() {
         resultRow.Set(CProxyTestResultRow::Passed, L"Proxy TCP", L"Connected", L"OK");
         Check(SendMessage(tooltip.tooltip, TTM_GETTOOLCOUNT, 0, 0) == 0,
             "short replacement subtitles do not retain stale error tooltips");
+        {
+            // Icon-only warning button (the proxy page's Npcap hint): amber, centred, clickable.
+            CModernButton warning;
+            const int side = UiTheme::ScaleForWindow(host.m_hWnd, 22);
+            Check(warning.Create(L"", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, CRect(0, 0, side, side), &host, 108) != FALSE,
+                "icon-only warning button creation");
+            warning.SetVisualStyle(CModernButton::STYLE_GHOST);
+            warning.SetBackdropColor(RGB(255, 255, 255));
+            warning.SetIcon(CModernButton::ICON_WARNING);
+            const unsigned before = host.clicks;
+            warning.SendMessage(BM_CLICK);
+            Check(host.clicks == before + 1, "warning button click reaches parent");
+            CClientDC screen(&host);
+            CDC memory; memory.CreateCompatibleDC(&screen);
+            CBitmap bitmap; bitmap.CreateCompatibleBitmap(&screen, side, side);
+            CBitmap* old = memory.SelectObject(&bitmap);
+            memory.FillSolidRect(0, 0, side, side, RGB(0, 0, 0));
+            warning.SendMessage(WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memory.m_hDC), PRF_CLIENT);
+            int left = side, right = -1, top = side, bottom = -1;
+            for (int y = 0; y < side; ++y)
+                for (int x = 0; x < side; ++x) {
+                    const COLORREF c = memory.GetPixel(x, y);
+                    if (GetRValue(c) > 180 && GetGValue(c) > 80 && GetGValue(c) < 170 && GetBValue(c) < 90) {
+                        left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y);
+                    }
+                }
+            memory.SelectObject(old);
+            const int scaled = UiTheme::ScaleForWindow(warning.m_hWnd, 14);
+            Check(right >= 0 && right - left >= scaled / 2 && bottom - top >= scaled / 2,
+                "warning glyph paints in amber");
+            Check(abs((left + right) - (side - 1)) <= 2, "icon-only glyph is centred horizontally");
+        }
         host.DestroyWindow();
         CModernDialog resourceDialog(6000);
         Check(resourceDialog.Create(6000) != FALSE, "hidden resource dialog creation");

@@ -230,10 +230,17 @@ public:
 	afx_msg void OnBnClickedTestproxy();
 	CToggleButton m_btnHookTCP;
 	CToggleButton m_btnHookUDP;
+	// Shown after the UDP switch while the settings page reports Npcap is not ready.
+	CModernButton m_btnUdpNpcapWarning;
+	bool m_udpNpcapWarning = false;
+	CString m_udpNpcapTipText;
+	afx_msg void OnUdpNpcapWarning();
+	// Settings page Npcap result: true for any status other than ready.
+	void SetUdpNpcapWarning(bool unavailable);
 	CToggleButton m_btnBlockUDP;
 	CToggleButton m_btnBlockIPv6;
 	CToggleButton m_btnBlockPing;
-	CToolTipCtrl m_blockPingTip;
+	CToolTipCtrl m_optionTips;
 	CString m_blockPingTipText;
 	BOOL PreTranslateMessage(MSG* message) override;
 	CToggleButton m_btnDNSLocal;

@@ -142,7 +142,8 @@ public:
 	{
 		ICON_NONE,
 		ICON_POWER, // enable / start
-		ICON_GAUGE  // test a connection (speedometer)
+		ICON_GAUGE, // test a connection (speedometer)
+		ICON_WARNING // amber caution triangle; with an empty caption it is centred alone
 	};
 
 	CModernButton();

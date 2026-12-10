@@ -29,6 +29,9 @@ static_assert(IDC_RADIO_DNSDOH > CSshAuthControls::ImportId ||
     IDC_EDIT_FAKEIP < CSshAuthControls::LabelId,
     "DNS and dynamically created SSH controls share the settings dialog; IDs must not overlap");
 
+// Warning icon after the UDP switch; tests look it up by this ID.
+static const UINT kUdpNpcapWarningId = 0x2407;
+
 CIniFile g_ini;
 
 // 子进程注入过滤运行时快照（启动代理或“保存并应用”时由 UI 提交）
@@ -174,6 +177,7 @@ BEGIN_MESSAGE_MAP(CPage1, CModernDialog)
  ON_BN_CLICKED(0x2402, &CPage1::OnToggleAdvanced)
 	ON_COMMAND(0x240B, &CPage1::OnNewChainProfile)
 	ON_BN_CLICKED(0x2406, &CPage1::OnChainAdd)
+	ON_BN_CLICKED(kUdpNpcapWarningId, &CPage1::OnUdpNpcapWarning)
 
 	ON_WM_SIZE()
 	ON_WM_VSCROLL()
@@ -232,18 +236,39 @@ END_MESSAGE_MAP()
 
 BOOL CPage1::PreTranslateMessage(MSG* message)
 {
-	if (m_blockPingTip.GetSafeHwnd()) m_blockPingTip.RelayEvent(message);
+	if (m_optionTips.GetSafeHwnd()) m_optionTips.RelayEvent(message);
 	return CModernDialog::PreTranslateMessage(message);
+}
+
+void CPage1::SetUdpNpcapWarning(bool unavailable)
+{
+	if (m_udpNpcapWarning == unavailable) return;
+	m_udpNpcapWarning = unavailable;
+	LayoutSettingsPage();
+}
+
+void CPage1::OnUdpNpcapWarning()
+{
+	// The settings page shows the full Npcap status and its actions.
+	if (g_MainTab) g_MainTab->SelectPage(CMainTab::PAGE_ABOUT);
 }
 
 BOOL CPage1::OnInitDialog()
 {
 	CModernDialog::OnInitDialog();
-	if (m_blockPingTip.Create(this, TTS_ALWAYSTIP | TTS_NOPREFIX))
+	// Created hidden; layout shows it while Npcap is unavailable.
+	m_btnUdpNpcapWarning.Create(L"", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, CRect(), this, kUdpNpcapWarningId);
+	m_btnUdpNpcapWarning.SetVisualStyle(CModernButton::STYLE_GHOST);
+	m_btnUdpNpcapWarning.SetBackdropColor(RGB(255, 255, 255));
+	m_btnUdpNpcapWarning.SetIcon(CModernButton::ICON_WARNING);
+	m_btnUdpNpcapWarning.SetWindowPos(&m_btnHookUDP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	if (m_optionTips.Create(this, TTS_ALWAYSTIP | TTS_NOPREFIX))
 	{
 		m_blockPingTipText = Localization::Get(L"page1.block_ping_hint");
-		m_blockPingTip.SetMaxTipWidth(UiTheme::ScaleForWindow(m_hWnd, 420));
-		m_blockPingTip.AddTool(&m_btnBlockPing, m_blockPingTipText);
+		m_udpNpcapTipText = Localization::Get(L"page1.udp_npcap_hint");
+		m_optionTips.SetMaxTipWidth(UiTheme::ScaleForWindow(m_hWnd, 420));
+		m_optionTips.AddTool(&m_btnBlockPing, m_blockPingTipText);
+		m_optionTips.AddTool(&m_btnUdpNpcapWarning, m_udpNpcapTipText);
 	}
 
     m_btnDohPreset.SetVisualStyle(CModernButton::STYLE_GHOST);
@@ -647,14 +672,24 @@ void CPage1::LayoutSettingsPage()
 		const int rowH = S(38);
 		const int checkH = S(24);
 		int row = top + S(34);
+        // The Npcap warning follows the UDP switch while that switch applies.
+        const bool udpWarning = m_udpNpcapWarning && m_activeTab == 0 && m_btnHookUDP.IsWindowEnabled();
+        const int warningSize = S(22);
+        if (m_btnUdpNpcapWarning.GetSafeHwnd())
+            m_btnUdpNpcapWarning.ShowWindow(udpWarning ? SW_SHOW : SW_HIDE);
         // Size switches by their label plus the track; wrap whole controls on
         // narrow windows rather than losing the end of a setting's name.
         auto flow = [&](std::initializer_list<UINT> ids, int extra, int start) {
             int left = start;
             for (UINT id : ids) {
-                const int w = min(innerW, textWidth(id) + S(extra));
+                const int badge = udpWarning && id == IDC_CHECK_HOOK_UDP ? S(2) + warningSize : 0;
+                const int w = min(innerW, textWidth(id) + S(extra) + badge);
                 if (left > innerX && left + w > innerX + innerW) { row += rowH; left = innerX; }
-                place(id, left, row, w, checkH); left += w + S(12);
+                place(id, left, row, w - badge, checkH);
+                if (badge)
+                    place(kUdpNpcapWarningId, left + w - warningSize, row + (checkH - warningSize) / 2,
+                        warningSize, warningSize);
+                left += w + S(12);
             }
             const CPoint end(left, row);
             row += rowH;
@@ -1290,6 +1325,7 @@ void CPage1::UpdateTransportEnable()
     if (m_editTransportPsk.GetPasswordChar() != passwordChar) {
         m_editTransportPsk.SetPasswordChar(passwordChar); m_editTransportPsk.Invalidate();
     }
+	bool udpWarningChanged = false;
 	if (m_btnHookUDP.GetSafeHwnd())
 	{
 		// UDP never goes through a chain.
@@ -1297,10 +1333,13 @@ void CPage1::UpdateTransportEnable()
 			typeIndex != CB_ERR && ProxyTransportPolicy::SupportsUdpProxy(selectedProxyType);
 		if ((typeIndex != CB_ERR || m_chainMode) && !supportsUdp)
 			m_btnHookUDP.SetCheck(BST_UNCHECKED);
+		// The Npcap warning is laid out only beside an enabled UDP switch.
+		if (!m_btnHookUDP.IsWindowEnabled() != !supportsUdp && m_udpNpcapWarning)
+			udpWarningChanged = true;
 		m_btnHookUDP.EnableWindow(supportsUdp);
 	}
 	UpdateProfileTag();
-	if (previousHint != hint) LayoutSettingsPage();
+	if (previousHint != hint || udpWarningChanged) LayoutSettingsPage();
 }
 
 void CPage1::OnDohPreset()
