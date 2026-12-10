@@ -125,6 +125,7 @@
   "log.hook_failed": "[Failed] %s (%lu) · Network hook failed (error %lu)\r\n",
   "log.connection_proxy": "[Proxy] %s (%lu) → %s · %s\r\n",
   "log.connection_direct": "[Direct] %s (%lu) → %s · %s\r\n",
+  "log.connection_reply_npcap": "[Reply] %s (%lu) ← %s · %s · Npcap\r\n",
   "log.connection_blocked": "[Blocked] %s (%lu) → %s · %s · LLMNR disabled\r\n",
   "log.connection_task_failed": "[Failed] %s (%lu) → %s · %s · Could not create connection task\r\n",
   "log.connection_settings_failed": "[Failed] %s (%lu) → %s · %s · Unable to read proxy configuration\r\n",

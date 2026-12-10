@@ -505,15 +505,21 @@ void CPage2::OnConnectionEvent(ConnectionEvent event, const LPPRCClient client,
 	case UDP_BLOCKED: key = _T("log.connection_udp_blocked"); break;
 	case TASK_FAILED: key = _T("log.connection_task_failed"); break;
 	case SETTINGS_FAILED: key = _T("log.connection_settings_failed"); break;
+	case UDP_REPLY_NPCAP: key = _T("log.connection_reply_npcap"); break;
 	default: return;
 	}
 	CString name = LogProcessName(CString(processName ? processName : L""));
 	CString endpoint = LogEndpoint(*client);
 	if (event == UDP_BLOCKED && client->dstAddr.sa_family == AF_UNSPEC)
 		endpoint = Localization::Get(_T("common.unknown"));
+	CString transport = client->sType == SOCK_DGRAM ? _T("UDP") :
+		client->sType == SOCK_STREAM ? _T("TCP") : _T("Socket");
+	// Unconnected UDP sockets are the ones whose replies can keep their original source.
+	if ((event == ROUTE_PROXY || event == ROUTE_DIRECT) && client->sType == SOCK_DGRAM &&
+		(client->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED))
+		transport += _T(" (unconnected)");
 	AddLogText(Localization::Format(key, static_cast<LPCTSTR>(name), client->dwPid,
-		static_cast<LPCTSTR>(endpoint), client->sType == SOCK_DGRAM ? _T("UDP") :
-		client->sType == SOCK_STREAM ? _T("TCP") : _T("Socket")));
+		static_cast<LPCTSTR>(endpoint), static_cast<LPCTSTR>(transport)));
 }
 
 void CPage2::OnConnectionFailure(const LPPRCClient client, LPCWSTR processName,

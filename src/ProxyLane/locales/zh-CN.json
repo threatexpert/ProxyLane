@@ -125,6 +125,7 @@
   "log.hook_failed": "[失败] %s (%lu) · 网络接管失败（错误 %lu）\r\n",
   "log.connection_proxy": "[代理] %s (%lu) → %s · %s\r\n",
   "log.connection_direct": "[直连] %s (%lu) → %s · %s\r\n",
+  "log.connection_reply_npcap": "[回包] %s (%lu) ← %s · %s · Npcap\r\n",
   "log.connection_blocked": "[拦截] %s (%lu) → %s · %s · 已禁用 LLMNR\r\n",
   "log.connection_task_failed": "[失败] %s (%lu) → %s · %s · 无法创建连接任务\r\n",
   "log.connection_settings_failed": "[失败] %s (%lu) → %s · %s · 无法读取代理配置\r\n",

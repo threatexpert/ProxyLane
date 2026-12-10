@@ -361,8 +361,42 @@ static void CheckEcho(const _SockAddr& target) {
     }
 }
 
-static void CheckNpcapTransitions(IGlobalProxy* host, _SockAddr target, bool fake, const char* localIP)
+// Records the UDP connection-log events the log page turns into "(unconnected)" and "[Reply] ... Npcap".
+class UdpLog : public Log {
+public:
+    volatile LONG unconnectedRoutes = 0, connectedRoutes = 0, npcapReplies = 0;
+    void OnConnectionEvent(ConnectionEvent event, const LPPRCClient client, LPCWSTR) override {
+        if (!client || client->sType != SOCK_DGRAM) return;
+        if (event == ROUTE_PROXY)
+            InterlockedIncrement((client->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) ?
+                &unconnectedRoutes : &connectedRoutes);
+        if (event == UDP_REPLY_NPCAP) InterlockedIncrement(&npcapReplies);
+    }
+};
+
+static void WaitCount(volatile LONG& value, LONG expected, const char* name)
 {
+    for (int i = 0; i < 100 && value < expected; ++i) Sleep(20);
+    Check(value == expected, name);
+}
+
+static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr target, bool fake, const char* localIP)
+{
+    if (!fake) {
+        // connect() before the first send (like Go's net.Dial("udp")): registration happens
+        // before the native connect, but the route must be logged as connected.
+        SOCKET c = Socket(true);
+        DWORD shortTimeout = 2500;
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (char*)&shortTimeout, sizeof(shortTimeout));
+        const LONG before = log.unconnectedRoutes, connectedBefore = log.connectedRoutes;
+        Check(connect(c, &target, target.Size()) == 0, "UDP connect before first send");
+        char id = 'C', reply = 0;
+        Check(send(c, &id, 1, 0) == 1 && recv(c, &reply, 1, 0) == 1 && reply == id, "connected-first UDP echo");
+        WaitCount(log.connectedRoutes, connectedBefore + 1, "connected-first route is logged");
+        Check(log.unconnectedRoutes == before, "connected-first route is not tagged unconnected");
+        closesocket(c);
+    }
+    const LONG routes = log.unconnectedRoutes;
     SOCKET s = Socket(true);
     if (localIP) {
         _SockAddr local = {};
@@ -387,14 +421,20 @@ static void CheckNpcapTransitions(IGlobalProxy* host, _SockAddr target, bool fak
         }
     };
     exchange(target, false, false);
+    WaitCount(log.unconnectedRoutes, routes + 1, "unconnected UDP route is tagged");
+    Check(log.npcapReplies == 0, "relayed replies are not logged as Npcap");
     char detail[512] = {};
     Check(host->ConfigureNpcap(NpcapAction::EnableIfAuthorized, detail, sizeof(detail)) == NpcapStatus::Ready,
         detail[0] ? detail : "Npcap must be installed and accessible for this test");
     exchange(target, false, true);
+    WaitCount(log.npcapReplies, 1, "first Npcap reply on a route is logged");
+    LONG replies = 1;
     if (!fake) {
         // Two destinations on the same socket, including a failed attempt to switch peer.
         _SockAddr other = target; other.SetIP("192.0.2.11"); other.SetPort(10001);
         exchange(other, false, true);
+        WaitCount(log.unconnectedRoutes, routes + 2, "second unconnected route is tagged");
+        WaitCount(log.npcapReplies, ++replies, "Npcap reply logged for the second route");
         Check(connect(s, &target, 1) == SOCKET_ERROR, "failed connect on unconnected socket");
         exchange(target, false, true);
         Check(connect(s, &target, target.Size()) == 0, "UDP connect to first peer");
@@ -412,6 +452,8 @@ static void CheckNpcapTransitions(IGlobalProxy* host, _SockAddr target, bool fak
     }
     host->ConfigureNpcap(NpcapAction::Disable, nullptr, 0);
     exchange(target, false, false);
+    Sleep(100);
+    Check(log.npcapReplies == replies, "Npcap replies are logged once per route");
     closesocket(s);
 }
 
@@ -421,7 +463,7 @@ int main(int argc, char** argv) {
     _SockAddr target = {}; target.SetIP("192.0.2.10"); target.SetPort(9999);
     _SockAddr local = {}; local.SetIP("127.0.0.1"); local.SetPort(9999);
     int nativeErrors[3]; for (int i = 0; i < 3; ++i) nativeErrors[i] = SendError(i, local);
-    SendSettings settings; settings.mode = argv[2]; Log log;
+    SendSettings settings; settings.mode = argv[2]; UdpLog log;
     settings.chain.push_back(Hop(settings.mode == "doh-fakeip-direct" ? TEXT("NOPROXY") : TEXT("SOCKS5"),
         (WORD)atoi(argv[1])));
     if (settings.mode.find("doh") == 0) {
@@ -462,7 +504,7 @@ int main(int argc, char** argv) {
         }
     } else if (settings.mode == "npcap" || settings.mode == "npcap-bound" || settings.mode == "npcap-fakeip") {
         bool fake = settings.mode == "npcap-fakeip";
-        CheckNpcapTransitions(proxy, fake ? CheckFakeDns() : target, fake, settings.mode == "npcap-bound" ? "127.0.0.2" : nullptr);
+        CheckNpcapTransitions(proxy, log, fake ? CheckFakeDns() : target, fake, settings.mode == "npcap-bound" ? "127.0.0.2" : nullptr);
     } else if (settings.mode == "fakeip-unmapped") {
         target.SetIP("198.18.255.254");
         CheckUdpEchoOnce(target);
