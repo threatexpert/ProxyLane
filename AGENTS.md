@@ -1,5 +1,9 @@
 # 项目实现约束
 
+## PL 主程序与接管进程的版本约定
+
+PL 主程序与注入接管进程的 Hook DLL 始终按同一发布版本开发和测试。修改两端的管道消息、数据结构或行为时，同步更新发送方和接收方。无需兼容两端版本混用，也无需为此增加版本探测、能力协商或旧协议回退分支。
+
 ## 注入 DLL 的 Windows XP 兼容约束
 
 - `ProxyLaneHook32.dll` 需要在 Windows XP 上通过 `LoadLibrary` 动态加载到目标进程。注入 DLL 及其链接对象、静态库不得引入编译器静态 TLS，包括 `thread_local`、`__declspec(thread)`，以及依赖这些机制的隐式初始化。保持现有 `/Zc:threadSafeInit-` 构建约束。
