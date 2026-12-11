@@ -398,6 +398,7 @@ void CPage1::OnPasteProfile()
         UpdateChildFilterEnable();
         UpdateDnsRedirectEnable();
         UpdateTransportEnable();
+        UpdateTargetRuleHint();
         m_loadedProfileName.Empty();
         m_draftProfileName = name;
         m_loadingProfile = FALSE;

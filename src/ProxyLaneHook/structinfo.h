@@ -274,7 +274,7 @@ typedef struct  _tagProxySettingsInfo
 	BOOL bHookUDP;
 	INT  nDNSOption;
 	BOOL bHookCreateProcess;
-	BOOL bHookLanIP;
+	BOOL bReserved;             // Formerly bHookLanIP; unused, keeps the pipe layout.
 	BOOL bDisableLLMNR;
 	BOOL bDisableMDNS;          // 静默禁止 224.0.0.251/[ff02::fb]:5353
 	BOOL bBlockUDP;            // 禁止非 loopback UDP；127.0.0.0/8 和 ::1 始终允许

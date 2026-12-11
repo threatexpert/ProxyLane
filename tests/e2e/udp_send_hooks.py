@@ -54,7 +54,7 @@ if __name__ == "__main__":
     parser.add_argument("--npcap", action="store_true")
     args = parser.parse_args()
     isolate_controller()
-    for mode in ["loopback", "loopback-lan-off", "loopback-blocked", "fakeip", "fakeip6", "fakeip-legacy", "fakeip-custom",
+    for mode in ["loopback", "loopback-blocked", "fakeip", "fakeip6", "fakeip-legacy", "fakeip-custom",
                  "fakeip-unmapped", "fakeip-disabled", "fakeip-dns-replace", "fakeip-dns-configured",
                  "fakeip-dns-no-replace", "normal", "rebind", "single-route", "single-route-doh", "blocked", "doh-blocked",
                  "ipv6-blocked", "mdns-blocked"]:

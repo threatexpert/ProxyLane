@@ -208,7 +208,7 @@ def main():
             continue
         shutil.copy2(args.bin / name, directory / name)
     # A genuine local non-loopback address permits a successful DIRECT phase.
-    # Loopback is intentionally bypassed by production hooks, even with HookLanIP.
+    # Loopback is intentionally bypassed by production hooks.
     addresses = [a.address for values in psutil.net_if_addrs().values() for a in values
                  if a.family == socket.AF_INET and not a.address.startswith(('127.', '169.254.'))]
     if not addresses:
@@ -224,7 +224,6 @@ def main():
         (directory / 'ProxyLane.ini').write_text('''[options]
 lastselected=Rebind
 language=en-US
-HookLanIP=1
 [proxy_Rebind]
 HookChildProcess=1
 HookTCP=1

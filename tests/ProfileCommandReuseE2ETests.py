@@ -197,7 +197,6 @@ def main():
 
         profile_text = """[options]
 lastselected=ReuseTest
-HookLanIP=1
 DisableLLMNR=1
 DisableMDNS=1
 language=en-US

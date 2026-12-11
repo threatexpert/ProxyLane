@@ -183,6 +183,9 @@
     <ClInclude Include="Page1.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="TargetRules.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="ConfigImport.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="ConfigStorage.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="LogonStartup.h"><Filter>Header Files</Filter></ClInclude>
