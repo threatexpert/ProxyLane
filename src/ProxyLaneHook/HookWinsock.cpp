@@ -1587,9 +1587,11 @@ void CHookWinsock::ReadUdpPeer(PRCClient& client, _SockAddr& peer)
 	}
 	else if (WSAGetLastError() == WSAENOTCONN)
 	{
-		// A dual-stack socket may have a normalized IPv4 destination.
+		// Bound IPv4 and IPv6 sockets qualify. A dual-stack AF_INET6 socket may
+		// have a normalized IPv4 destination; its replies are injected as IPv4.
 		length = sizeof(address);
-		if (getsockname((SOCKET)client.s, (SOCKADDR*)&address, &length) == 0 && address.ss_family == AF_INET)
+		if (getsockname((SOCKET)client.s, (SOCKADDR*)&address, &length) == 0 &&
+			(address.ss_family == AF_INET || address.ss_family == AF_INET6))
 			client.routingFlags |= PRC_CLIENT_FLAG_UDP_UNCONNECTED;
 	}
 }

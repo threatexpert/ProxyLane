@@ -17,6 +17,8 @@ def run(host, mode):
         "single-route-doh": (None, None, 1),
         "npcap": (None, None, 11),
         "npcap-bound": (None, None, 11),
+        "npcap6": (None, None, 11),
+        "npcap-dualstack": (None, None, 11),
         "npcap-fakeip": ((name, 9999, 3), None, 3),
         "fakeip-unmapped": (("198.18.255.254", 9999, 1), ("198.18.255.254", 18888, 1), 1),
         "fakeip-dns-no-replace": ((name, 53, 3), (name, 53, 3), 1),
@@ -58,7 +60,7 @@ if __name__ == "__main__":
                  "ipv6-blocked", "mdns-blocked"]:
         run(args.host, mode)
     if args.npcap:
-        for mode in ["npcap", "npcap-bound", "npcap-fakeip"]:
+        for mode in ["npcap", "npcap-bound", "npcap-fakeip", "npcap6", "npcap-dualstack"]:
             run(args.host, mode)
         if args.doh:
             run(args.host, "doh-local-npcap")

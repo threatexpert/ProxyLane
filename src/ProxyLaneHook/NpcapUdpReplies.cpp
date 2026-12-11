@@ -52,8 +52,45 @@ bool NeedsAuthorization()
     return !checked || !admin;
 }
 
+// NPF_Loopback's DLT_NULL header uses the BSD value 24 for IPv6, 2 for IPv4.
+const DWORD kNullFamilyIPv6 = 24;
+
+// Global or unique-local IPv6 only: link-local needs a scope ID, and multicast,
+// unspecified and IPv4-mapped addresses never identify a single UDP peer.
+bool IsInjectableIPv6(const _SockAddr& address)
+{
+    const IN6_ADDR* a = address.GetAddr6();
+    return a && address.GetPort() && !address.IsAny() && !address.IsIPv4Mapped() &&
+        a->u.Byte[0] != 0xff && !IN6_IS_ADDR_LINKLOCAL(a) && !IN6_IS_ADDR_SITELOCAL(a);
+}
+
+bool IsLocalUnicast6(const _SockAddr& address)
+{
+    if (!IsInjectableIPv6(address)) return false;
+    if (address.IsLoopback()) return true;
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG length = 16 * 1024;
+    std::vector<BYTE> buffer;
+    ULONG result = ERROR_BUFFER_OVERFLOW;
+    for (int attempt = 0; attempt < 3 && result == ERROR_BUFFER_OVERFLOW; ++attempt) {
+        buffer.resize(length);
+        result = GetAdaptersAddresses(AF_INET6, flags, NULL,
+            reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()), &length);
+    }
+    if (result != NO_ERROR) return false;
+    for (auto adapter = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()); adapter; adapter = adapter->Next)
+        for (auto unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
+            const SOCKADDR* local = unicast->Address.lpSockaddr;
+            if (local && local->sa_family == AF_INET6 && IN6_ARE_ADDR_EQUAL(
+                &reinterpret_cast<const SOCKADDR_IN6*>(local)->sin6_addr, address.GetAddr6()))
+                return true;
+        }
+    return false;
+}
+
 bool IsLocalUnicast(const _SockAddr& address)
 {
+    if (address.IsIPv6()) return IsLocalUnicast6(address);
     if (!address.IsIPv4() || !address.GetPort() || address.IsAny()) return false;
     if (address.IsLoopback()) return true;
     ULONG length = 0;
@@ -164,30 +201,48 @@ NpcapStatus CNpcapUdpReplies::Configure(NpcapAction action, char* detail, size_t
 
 bool CNpcapUdpReplies::Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length)
 {
-    if (!m_enabled || !source.IsIPv4() || !source.GetPort() || source.IsAny() ||
-        (ntohl(source.GetdwIP()) >> 24) >= 224 || length < 0 || length > 65507) return false;
+    // The reply keeps the family of the route: IPv4 (also for dual-stack sockets,
+    // which receive it as an IPv4-mapped source) or IPv6.
+    const bool v6 = source.IsIPv6();
+    if (!m_enabled || length < 0 || length > (v6 ? 65527 : 65507) ||
+        application.sa_family != source.sa_family) return false;
+    if (v6 ? !IsInjectableIPv6(source) :
+        (!source.IsIPv4() || !source.GetPort() || source.IsAny() || (ntohl(source.GetdwIP()) >> 24) >= 224))
+        return false;
     Guard guard(m_lock);
     if (!m_adapter || !m_enabled) return false;
+    const size_t header = v6 ? 40 : 20;
     try {
         if (!IsLocalUnicast(application)) return false;
-        m_frame.resize(4 + 20 + 8 + length);
+        m_frame.resize(4 + header + 8 + length);
     } catch (const std::bad_alloc&) { return false; }
     // DLT_NULL uses a native-endian address family; IP and UDP use network order.
-    DWORD family = AF_INET;
+    DWORD family = v6 ? kNullFamilyIPv6 : AF_INET;
     memcpy(m_frame.data(), &family, sizeof(family));
     BYTE* ip = m_frame.data() + 4;
-    BYTE* udp = ip + 20;
-    memset(ip, 0, 28);
-    ip[0] = 0x45;
-    Put16(ip + 2, 28 + length);
-    ip[8] = 64; ip[9] = IPPROTO_UDP;
-    DWORD src = source.GetdwIP(), dst = application.GetdwIP();
-    memcpy(ip + 12, &src, 4); memcpy(ip + 16, &dst, 4);
-    Put16(ip + 10, ~Sum(ip, 20));
+    BYTE* udp = ip + header;
+    memset(ip, 0, header + 8);
+    unsigned pseudo;
+    if (v6) {
+        ip[0] = 0x60;
+        Put16(ip + 4, 8 + length);
+        ip[6] = IPPROTO_UDP; ip[7] = 64;
+        memcpy(ip + 8, source.GetAddr6(), 16); memcpy(ip + 24, application.GetAddr6(), 16);
+        pseudo = Sum(ip + 8, 32) + IPPROTO_UDP + 8 + length;
+    } else {
+        ip[0] = 0x45;
+        Put16(ip + 2, 28 + length);
+        ip[8] = 64; ip[9] = IPPROTO_UDP;
+        DWORD src = source.GetdwIP(), dst = application.GetdwIP();
+        memcpy(ip + 12, &src, 4); memcpy(ip + 16, &dst, 4);
+        Put16(ip + 10, ~Sum(ip, 20));
+        pseudo = Sum(ip + 12, 8) + IPPROTO_UDP + 8 + length;
+    }
     Put16(udp, source.GetPort()); Put16(udp + 2, application.GetPort());
     Put16(udp + 4, 8 + length);
     if (length) memcpy(udp + 8, data, length);
-    WORD check = WORD(~Sum(udp, 8 + length, Sum(ip + 12, 8) + IPPROTO_UDP + 8 + length));
+    // A zero UDP checksum means "none" for IPv4 and is invalid for IPv6.
+    WORD check = WORD(~Sum(udp, 8 + length, pseudo));
     Put16(udp + 6, check ? check : 0xffff);
     SetLastError(ERROR_SUCCESS);
     int sent = m_inject(m_adapter, m_frame.data(), m_frame.size());

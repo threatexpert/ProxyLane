@@ -16,7 +16,7 @@ PL 主程序与注入接管进程的 Hook DLL 始终按同一发布版本开发�
 
 主程序在启动和返回「设置与关于」时静默检测 Npcap 回环接口，可用时自动使用。设置页显示实际状态，不提供开关，也不读取旧版启用偏好。仅在用户点击「授权并重试」后请求管理员授权。
 
-- 来源恢复限于主程序通过可用的 Npcap 回环接口，向已登记、已观察到的本机应用端点投递 IPv4 回包。只有确认套接字未连接且能确定原始目的地时才恢复来源。直接 IP、FakeIP 和 DoH 使用应用发送时的目的地址和端口。
+- 来源恢复限于主程序通过可用的 Npcap 回环接口，向已登记、已观察到的本机应用端点投递与路由同族的 IPv4 或 IPv6 回包；双栈 AF_INET6 套接字发往 IPv4 映射地址时按 IPv4 投递。IPv6 不处理链路本地、站点本地、多播和未指定地址，这些情况继续走普通中继。只有确认套接字未连接且能确定原始目的地时才恢复来源。直接 IP、FakeIP 和 DoH 使用应用发送时的目的地址和端口。
 - UDP 连接、换对端和解除关联在 Winsock 调用成功后更新状态；已连接和未知状态继续走普通中继。
 - 不得为了恢复 UDP 来源地址新增或扩展 `recvfrom`、`WSARecvFrom`、`WSARecvMsg` Hook；不得通过 `WSAIoctl` 替换接收扩展函数实现此目的。
 - 不得为此跟踪或改写应用的 OVERLAPPED、完成回调、事件或 IOCP 完成结果，包括 Hook `WSAGetOverlappedResult`、`GetQueuedCompletionStatus`、`GetQueuedCompletionStatusEx`。
