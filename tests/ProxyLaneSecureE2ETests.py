@@ -134,7 +134,6 @@ def main():
             shutil.copy2(os.path.join(args.bin, name), os.path.join(temp, name))
         ini = f"""[options]
 lastselected=SecureTest
-HookLanIP=1
 DisableLLMNR=1
 DisableMDNS=1
 language=en-US

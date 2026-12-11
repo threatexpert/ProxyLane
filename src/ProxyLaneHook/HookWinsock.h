@@ -498,9 +498,9 @@ class CHookWinsock
                 return HOOK_BYPASS;
             }
 
-			// Remote-DNS mode intentionally overrides the general LAN bypass for
-			// private :53 endpoints.  PRC keeps the original address for identity
-			// and substitutes only the upstream destination.
+			// Remote-DNS mode sends private :53 endpoints to the public resolver.
+			// PRC keeps the original address for identity and substitutes only the
+			// upstream destination.
 			if (DnsRedirectPolicy::ShouldRedirect(*pCI, m_pHW->m_psi, pi))
 				return HOOK_REDIRECTED;
 			if (pCI->IsFakeIpDns() && !pCI->IsDNValid())
@@ -514,46 +514,10 @@ class CHookWinsock
 			if (pCI->dstAddr.IsIPv6())
 				return HOOK_REDIRECTED;
 
-			//如果程序要访问本地局域网络，但是代理服务器是公网的，则不劫持这个socket
-			in_addr dstaddr;
-			in_addr proxyaddr;
-
-			dstaddr.s_addr = pCI->dstAddr.GetdwIP();
-			proxyaddr.s_addr = inet_addr(pi.strProxyHost);
-
-			if (!dstaddr.s_addr || dstaddr.s_addr == INADDR_NONE)
+			// LAN addresses follow the profile's target rules like any other address.
+			const DWORD dstaddr = pCI->dstAddr.GetdwIP();
+			if (!dstaddr || dstaddr == INADDR_NONE)
 				return HOOK_BYPASS;
-			if (!proxyaddr.s_addr || proxyaddr.s_addr == INADDR_NONE)
-				return HOOK_REDIRECTED;
-
-			if (m_pHW->m_psi.bHookLanIP)
-				return HOOK_REDIRECTED;
-
-			if (dstaddr.s_net == 127)
-			{
-				if (proxyaddr.s_net != 127)
-				{
-					return HOOK_BYPASS;
-				}
-			}else if (dstaddr.s_net == 192 && dstaddr.s_host == 168)
-			{
-				if (proxyaddr.s_net != dstaddr.s_net || proxyaddr.s_host != dstaddr.s_host || proxyaddr.s_lh != dstaddr.s_lh)
-				{
-					return HOOK_BYPASS;
-				}
-			}else if (dstaddr.s_net == 172 && dstaddr.s_host >= 16 && dstaddr.s_host <= 131)
-			{
-				if (proxyaddr.s_net != dstaddr.s_net || proxyaddr.s_host != dstaddr.s_host || proxyaddr.s_lh != dstaddr.s_lh)
-				{
-					return HOOK_BYPASS;
-				}
-			}else if (dstaddr.s_net == 10)
-			{
-				if (proxyaddr.s_net != dstaddr.s_net || proxyaddr.s_host != dstaddr.s_host || proxyaddr.s_lh != dstaddr.s_lh)
-				{
-					return HOOK_BYPASS;
-				}
-			}
 
 			return HOOK_REDIRECTED;
 		}

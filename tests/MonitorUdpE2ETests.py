@@ -144,7 +144,6 @@ def main():
     if args.direct:
         config = config.replace('Type=SOCKS5', 'Type=NOPROXY').replace('Host=127.0.0.1', 'Host=')
         config = config.replace('Port='+str(relay_port), 'Port=')
-        config = config.replace('[options]', '[options]\nHookLanIP=1')
         config = config.replace('dnsOpt=1', 'dnsOpt=0\nRedirectPrivateDNS=0')
     (work / 'portable.flag').touch()
     (work/'ProxyLane.ini').write_text(config)

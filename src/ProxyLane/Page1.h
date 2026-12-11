@@ -154,7 +154,6 @@ private:
 
 	BOOL m_bDisableLLMNR;
 	BOOL m_bDisableMDNS;
-	BOOL m_bHookLanIP;
 	CProxyController m_proxyController;
 	CProxyProfileStore m_profileStore;
 	int m_activeTab;
@@ -260,6 +259,14 @@ public:
 	CSoftEdit   m_editTargetFilter;
 	CToggleButton m_radioTargetFilterBypass;
 	CToggleButton m_radioTargetFilterProxy;
+	// Adds the private address blocks to the target rules.
+	CModernButton m_btnTargetPrivateNetworks;
+	afx_msg void OnTargetPrivateNetworks();
+	afx_msg void OnTargetRulesChanged();
+	// The rule hint shows the first rule that can never match, in warning colour.
+	CString m_targetRuleWarning;
+	void UpdateTargetRuleHint();
+	afx_msg HBRUSH OnCtlColor(CDC* dc, CWnd* wnd, UINT ctlColor);
 	CToggleButton m_radioTabBasic;
 	CToggleButton m_radioTabChild;
 	CToggleButton m_radioTabTarget;

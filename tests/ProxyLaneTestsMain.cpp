@@ -11,6 +11,7 @@ int UpdateReleaseTestsMain();
 int UdpAssociationPolicyTestsMain();
 int UdpPayloadPolicyTestsMain();
 int DnsRedirectPolicyTestsMain();
+int TargetRulesTestsMain();
 int ProxyTransportPolicyTestsMain();
 int InetCompatTestsMain();
 int Ipv6BlockPolicyTestsMain();
@@ -61,6 +62,8 @@ int main(int argc, char** argv)
 	if (UdpPayloadPolicyTestsMain() != 0)
 		return 1;
 	if (DnsRedirectPolicyTestsMain() != 0)
+		return 1;
+	if (TargetRulesTestsMain() != 0)
 		return 1;
 	if (ProxyTransportPolicyTestsMain() != 0)
 		return 1;

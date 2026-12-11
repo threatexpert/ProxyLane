@@ -20,6 +20,7 @@
 #include "Base64.h"
 #include "Localization.h"
 #include "..\ProxyLaneHook\DnsRedirectPolicy.h"
+#include "TargetRules.h"
 #include "..\ProxyLaneHook\ProxyTransportPolicy.h"
 #include <vector>
 #include <shlwapi.h>
@@ -31,6 +32,8 @@ static_assert(IDC_RADIO_DNSDOH > CSshAuthControls::ImportId ||
 
 // Warning icon after the UDP switch; tests look it up by this ID.
 static const UINT kUdpNpcapWarningId = 0x2407;
+// "Private networks" button on the target rules tab.
+static const UINT kTargetPrivateNetworksId = 0x2408;
 
 CIniFile g_ini;
 
@@ -47,7 +50,7 @@ ChildInjectFilterSnapshot g_ChildInjectFilter = { FALSE, CHILDFILTER_MODE_INCLUD
 struct TargetInjectFilterSnapshot
 {
 	int  nMode;                          // TARGETFILTER_MODE_*
-	std::vector<CString> patterns;       // 通配符行（host:port 或 ip:port）
+	std::vector<TargetRules::Rule> rules; // host:port、ip:port 通配符或 CIDR 行
 };
 TargetInjectFilterSnapshot g_TargetInjectFilter = { TARGETFILTER_MODE_BYPASS };
 CCriticalSection g_childFilterLock;
@@ -178,6 +181,8 @@ BEGIN_MESSAGE_MAP(CPage1, CModernDialog)
 	ON_COMMAND(0x240B, &CPage1::OnNewChainProfile)
 	ON_BN_CLICKED(0x2406, &CPage1::OnChainAdd)
 	ON_BN_CLICKED(kUdpNpcapWarningId, &CPage1::OnUdpNpcapWarning)
+	ON_BN_CLICKED(kTargetPrivateNetworksId, &CPage1::OnTargetPrivateNetworks)
+	ON_WM_CTLCOLOR()
 
 	ON_WM_SIZE()
 	ON_WM_VSCROLL()
@@ -199,7 +204,7 @@ BEGIN_MESSAGE_MAP(CPage1, CModernDialog)
     ON_CBN_SELCHANGE(CSshAuthControls::AuthId, &CPage1::OnSshAuthChanged)
     ON_BN_CLICKED(CSshAuthControls::ImportId, &CPage1::OnImportSshKey)
 	ON_EN_CHANGE(IDC_EDIT_CHILDFILTER, &CPage1::OnProfileFieldChanged)
-	ON_EN_CHANGE(IDC_EDIT_TARGETFILTER, &CPage1::OnProfileFieldChanged)
+	ON_EN_CHANGE(IDC_EDIT_TARGETFILTER, &CPage1::OnTargetRulesChanged)
 	ON_CBN_SELCHANGE(IDC_CB_PROXYTYPE, &CPage1::OnProtocolChanged)
 	ON_CBN_SELCHANGE(IDC_COMBO_TRANSPORT, &CPage1::OnProfileFieldChanged)
 	ON_CBN_EDITCHANGE(IDC_COMBO_CFGS, &CPage1::OnCbnEditchangeComboCfgs)
@@ -262,6 +267,12 @@ BOOL CPage1::OnInitDialog()
 	m_btnUdpNpcapWarning.SetBackdropColor(RGB(255, 255, 255));
 	m_btnUdpNpcapWarning.SetIcon(CModernButton::ICON_WARNING);
 	m_btnUdpNpcapWarning.SetWindowPos(&m_btnHookUDP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	m_btnTargetPrivateNetworks.Create(Localization::Get(L"page1.target_private_networks"),
+		WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, CRect(), this, kTargetPrivateNetworksId);
+	m_btnTargetPrivateNetworks.SetFont(GetFont());
+	m_btnTargetPrivateNetworks.SetVisualStyle(CModernButton::STYLE_GHOST);
+	m_btnTargetPrivateNetworks.SetBackdropColor(RGB(255, 255, 255));
+	m_btnTargetPrivateNetworks.SetWindowPos(&m_radioTargetFilterProxy, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 	if (m_optionTips.Create(this, TTS_ALWAYSTIP | TTS_NOPREFIX))
 	{
 		m_blockPingTipText = Localization::Get(L"page1.block_ping_hint");
@@ -357,11 +368,11 @@ BOOL CPage1::OnInitDialog()
 		}
 	}
 
-	m_bHookLanIP = g_ini.GetInt(_T("options"), _T("HookLanIP"), 1);
 	m_bDisableLLMNR = g_ini.GetInt(_T("options"), _T("DisableLLMNR"), 1);
 	m_bDisableMDNS = g_ini.GetInt(_T("options"), _T("DisableMDNS"), 1);
 
 	ShowTab(0);
+	UpdateTargetRuleHint();
 	LayoutSettingsPage();
 	m_loadingProfile = FALSE;
 	SetProfileDirty(FALSE);
@@ -748,7 +759,12 @@ void CPage1::LayoutSettingsPage()
 		const int filterRadioTop = top + S(34);
 		const int hintH = S(36);
 		const int hintY = frame.bottom - pad - hintH + S(4);
+		// The preset button shares the radio row when it fits, otherwise it gets its own row.
+		const int presetW = textWidth(kTargetPrivateNetworksId) + S(24);
+		const bool presetOnRadioRow = innerW >= S(400) + gapX + presetW;
+		const int presetY = presetOnRadioRow ? filterRadioTop + (checkH - fieldH) / 2 : filterRadioTop + S(32);
 		const int editY = filterRadioTop + S(32);
+		const int targetEditY = presetOnRadioRow ? editY : presetY + fieldH + S(8);
 		const int editH = max(S(48), hintY - S(6) - editY);
 		place(IDC_RADIO_CHILDFILTER_EXCLUDE, innerX, filterRadioTop, S(190), checkH);
 		place(IDC_RADIO_CHILDFILTER_INCLUDE, innerX + S(200), filterRadioTop, S(200), checkH);
@@ -756,7 +772,8 @@ void CPage1::LayoutSettingsPage()
 		place(IDC_STATIC_CHILDFILTER_HINT, innerX, hintY, innerW, hintH);
 		place(IDC_RADIO_TARGETFILTER_BYPASS, innerX, filterRadioTop, S(190), checkH);
 		place(IDC_RADIO_TARGETFILTER_PROXY, innerX + S(200), filterRadioTop, S(200), checkH);
-		place(IDC_EDIT_TARGETFILTER, innerX, editY, innerW, editH);
+		place(kTargetPrivateNetworksId, presetOnRadioRow ? innerX + innerW - presetW : innerX, presetY, presetW, fieldH);
+		place(IDC_EDIT_TARGETFILTER, innerX, targetEditY, innerW, max(S(48), hintY - S(6) - targetEditY));
 		place(IDC_STATIC_TARGETFILTER_HINT, innerX, hintY, innerW, hintH);
 		y = frame.bottom + margin;
 	}
@@ -867,7 +884,8 @@ BOOL CPage1::GetProxyInfo(const LPPRCClient pPRCC, LPProxyInfo lpPI)
 	}
 
 	// 目标地址过滤：按 UI 配置决定本连接是走代理还是直连（NOPROXY）
-	if (!g_TargetInjectFilter.patterns.empty())
+	if (!g_TargetInjectFilter.rules.empty() &&
+		!TargetRules::DnsSettingWins(*pPRCC, m_runtimeSettings.nDNSOption, lpPI->GetProxyType()))
 	{
 		// 构造匹配 key：与日志一致 —— 有 hostname 用 hostname:port，否则 ip:port
 		CString strKey;
@@ -879,33 +897,21 @@ BOOL CPage1::GetProxyInfo(const LPPRCClient pPRCC, LPProxyInfo lpPI)
 			CString strHost(pPRCC->szDomainName);
 			strKey.Format(_T("%s:%d"), (LPCTSTR)strHost, nPort);
 		}
-		else
+		else if (pPRCC->dstAddr.IsIPv6())
 		{
-			if (pPRCC->dstAddr.IsIPv6())
-			{
-				TCHAR addressText[INET6_ADDRSTRLEN] = { 0 };
-#ifdef _UNICODE
-				ProxyInetNtopW(AF_INET6, (PVOID)pPRCC->dstAddr.GetAddr6(),
-					addressText, _countof(addressText));
-#else
-				ProxyInetNtopA(AF_INET6, (PVOID)pPRCC->dstAddr.GetAddr6(),
-					addressText, _countof(addressText));
-#endif
-				strKey.Format(_T("[%s]:%d"), addressText, nPort);
-			}
-			else
-				strKey.Format(_T("%u.%u.%u.%u:%d"), p[0], p[1], p[2], p[3], nPort);
+			WCHAR addressText[INET6_ADDRSTRLEN] = { 0 };
+			ProxyInetNtopW(AF_INET6, (PVOID)pPRCC->dstAddr.GetAddr6(),
+				addressText, _countof(addressText));
+			strKey.Format(_T("[%s]:%d"), addressText, nPort);
 		}
+		else
+			strKey.Format(_T("%u.%u.%u.%u:%d"), p[0], p[1], p[2], p[3], nPort);
 
+		const std::wstring key((LPCWSTR)strKey);
 		BOOL bMatched = FALSE;
-		for (size_t i = 0; i < g_TargetInjectFilter.patterns.size(); i++)
+		for (const TargetRules::Rule& rule : g_TargetInjectFilter.rules)
 		{
-			CString pat = g_TargetInjectFilter.patterns[i];
-#ifdef _UNICODE
-			if (PathMatchSpecW(strKey, pat))
-#else
-			if (PathMatchSpecA(strKey, pat))
-#endif
+			if (TargetRules::Matches(rule, key, *pPRCC))
 			{
 				bMatched = TRUE;
 				break;
@@ -972,7 +978,6 @@ BOOL CPage1::GetProxySettingsFromUi(LPProxySettingsInfo lpPSI)
 		return FALSE;
 	psi.bLoopbackFakeIP = psi.fakeIpPool.network == FakeIp::LoopbackPool.network &&
 		psi.fakeIpPool.hostMask == FakeIp::LoopbackPool.hostMask;
-	psi.bHookLanIP = m_bHookLanIP;
 	psi.bDisableLLMNR = m_bDisableLLMNR;
 	psi.bDisableMDNS = m_bDisableMDNS;
 	psi.bRedirectPrivateDNS = m_btnDNSRemote.GetCheck() == BST_CHECKED &&
@@ -1377,6 +1382,88 @@ CString CPage1::GetFakeIpRange() const
 	range.Trim();
 	if (range == FakeIp::DefaultText) range.Empty();
 	return range;
+}
+
+void CPage1::OnTargetRulesChanged()
+{
+	UpdateTargetRuleHint();
+	OnProfileFieldChanged();
+}
+
+void CPage1::UpdateTargetRuleHint()
+{
+	CString text;
+	m_editTargetFilter.GetWindowText(text);
+	std::vector<CString> lines;
+	SplitFilterPatterns(text, lines);
+	CString warning;
+	int more = 0;
+	for (const CString& line : lines)
+	{
+		TargetRules::Rule rule;
+		const TargetRules::Problem problem = TargetRules::Parse((LPCWSTR)line, rule);
+		if (problem == TargetRules::RULE_OK) continue;
+		if (!warning.IsEmpty()) { ++more; continue; }
+		const CString shown = line.GetLength() > 60 ? line.Left(57) + L"..." : line;
+		switch (problem)
+		{
+		case TargetRules::RULE_MISSING_PORT:
+			warning.Format(Localization::Get(L"page1.target_rule_missing_port"), (LPCWSTR)shown, (LPCWSTR)shown);
+			break;
+		case TargetRules::RULE_IPV6_BRACKETS:
+			warning.Format(Localization::Get(L"page1.target_rule_ipv6_brackets"), (LPCWSTR)shown);
+			break;
+		case TargetRules::RULE_BAD_CIDR:
+			warning.Format(Localization::Get(L"page1.target_rule_bad_cidr"), (LPCWSTR)shown);
+			break;
+		default:
+			warning.Format(Localization::Get(L"page1.target_rule_bad_port"), (LPCWSTR)shown);
+			break;
+		}
+	}
+	if (more)
+	{
+		CString suffix;
+		suffix.Format(Localization::Get(L"page1.target_rule_more"), more);
+		warning += suffix;
+	}
+	m_targetRuleWarning = warning;
+	const CString hint = warning.IsEmpty() ? Localization::Get(L"page1.target_hint") : warning;
+	CString current;
+	GetDlgItemText(IDC_STATIC_TARGETFILTER_HINT, current);
+	if (current != hint) SetDlgItemText(IDC_STATIC_TARGETFILTER_HINT, hint);
+	if (CWnd* hintWnd = GetDlgItem(IDC_STATIC_TARGETFILTER_HINT)) hintWnd->Invalidate();
+}
+
+void CPage1::OnTargetPrivateNetworks()
+{
+	CString text;
+	m_editTargetFilter.GetWindowText(text);
+	std::vector<CString> lines;
+	SplitFilterPatterns(text, lines);
+	CString added;
+	for (LPCWSTR network : TargetRules::PrivateNetworks)
+	{
+		bool present = false;
+		for (const CString& line : lines)
+			if (line.CompareNoCase(network) == 0) { present = true; break; }
+		if (!present) { added += network; added += L"\r\n"; }
+	}
+	if (added.IsEmpty()) return;
+	if (!text.IsEmpty() && text.Right(1) != L"\n") text += L"\r\n";
+	text += added;
+	m_editTargetFilter.SetWindowText(text);
+	m_editTargetFilter.SetSel(text.GetLength(), text.GetLength());
+	// A multiline edit sends no EN_CHANGE for SetWindowText.
+	OnTargetRulesChanged();
+}
+
+HBRUSH CPage1::OnCtlColor(CDC* dc, CWnd* wnd, UINT ctlColor)
+{
+	HBRUSH brush = CModernDialog::OnCtlColor(dc, wnd, ctlColor);
+	if (wnd && wnd->GetDlgCtrlID() == IDC_STATIC_TARGETFILTER_HINT && !m_targetRuleWarning.IsEmpty())
+		dc->SetTextColor(RGB(180, 83, 9));
+	return brush;
 }
 
 void CPage1::OnFakeIpPreset()
@@ -2621,6 +2708,8 @@ void CPage1::UILoadCfg( CfgProxyItem *item )
 	ExpandConfiguredOptions();
 	UpdateDnsRedirectEnable();
 	UpdateTransportEnable();
+	// A multiline edit sends no EN_CHANGE for SetWindowText.
+	UpdateTargetRuleHint();
 	SetTimer(0x311, 300, NULL); // Debounce profile selection; no Shell work on the UI thread.
 	m_loadedProfileName = item ? item->strName : _T("");
 	m_draftProfileName = m_loadedProfileName;
@@ -2719,7 +2808,13 @@ void CPage1::PublishTargetFilterSnapshot()
 	UIGetCfg(&cur);
 	CSingleLock runtimeLock(&m_runtimeLock, TRUE);
 	g_TargetInjectFilter.nMode = cur.nTargetFilterMode;
-	SplitFilterPatterns(cur.strTargetFilter, g_TargetInjectFilter.patterns);
+	std::vector<CString> lines;
+	SplitFilterPatterns(cur.strTargetFilter, lines);
+	// Rules with a problem stay in the list: they match nothing, which keeps
+	// "proxy only matching" from turning into "proxy everything".
+	g_TargetInjectFilter.rules.assign(lines.size(), TargetRules::Rule());
+	for (size_t i = 0; i < lines.size(); ++i)
+		TargetRules::Parse((LPCWSTR)lines[i], g_TargetInjectFilter.rules[i]);
 }
 
 // 一并发布所有 profile 相关的运行时快照
@@ -2743,7 +2838,7 @@ void CPage1::ShowTab(int nTab)
 		IDC_STATIC_CHILDFILTER_HINT, IDC_STATIC_CHILDFILTER_GROUP };
 	static const int idsTarget[] = {
 		IDC_EDIT_TARGETFILTER, IDC_RADIO_TARGETFILTER_BYPASS, IDC_RADIO_TARGETFILTER_PROXY,
-		IDC_STATIC_TARGETFILTER_HINT, IDC_STATIC_TARGETFILTER_GROUP };
+		IDC_STATIC_TARGETFILTER_HINT, IDC_STATIC_TARGETFILTER_GROUP, (int)kTargetPrivateNetworksId };
 
 	for (int i = 0; i < _countof(idsBasic);  i++) if (CWnd* w = GetDlgItem(idsBasic[i]))  w->ShowWindow(nTab == 0 ? SW_SHOW : SW_HIDE);
 	for (int i = 0; i < _countof(idsChild);  i++) if (CWnd* w = GetDlgItem(idsChild[i]))  w->ShowWindow(nTab == 1 ? SW_SHOW : SW_HIDE);

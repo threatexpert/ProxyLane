@@ -444,6 +444,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClInclude Include="MainTab.h" />
     <ClInclude Include="ModernUI.h" />
     <ClInclude Include="Page1.h" />
+    <ClInclude Include="TargetRules.h" />
     <ClInclude Include="ProxyTestResultDialog.h" />
     <ClInclude Include="ChainNodeEditDialog.h" />
     <ClInclude Include="ProxyTestError.h" />

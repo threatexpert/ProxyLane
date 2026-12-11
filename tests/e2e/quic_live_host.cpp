@@ -14,7 +14,7 @@ public:
     int port;
     const wchar_t* type;
     BOOL GetProxySettings(LPProxySettingsInfo s) {
-        ZeroMemory(s,sizeof(*s)); s->bHookUDP=TRUE; s->bHookTCP=hookTcp; s->bHookLanIP=TRUE; s->bBlockUDP=blockUdp; s->bHookCreateProcess=hookChildren;
+        ZeroMemory(s,sizeof(*s)); s->bHookUDP=TRUE; s->bHookTCP=hookTcp; s->bBlockUDP=blockUdp; s->bHookCreateProcess=hookChildren;
         s->nDNSOption=PSI_DNSOPT_REMOTE; return TRUE;
     }
     BOOL GetProxyInfo(const LPPRCClient, LPProxyInfo p) {

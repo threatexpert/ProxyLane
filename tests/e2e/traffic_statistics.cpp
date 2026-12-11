@@ -27,7 +27,6 @@ public:
 	{
 		ZeroMemory(settings, sizeof(*settings));
 		settings->bHookTCP = settings->bHookUDP = TRUE;
-		settings->bHookLanIP = TRUE;
 		return TRUE;
 	}
 	BOOL GetProxyInfo(const LPPRCClient, LPProxyInfo proxy)

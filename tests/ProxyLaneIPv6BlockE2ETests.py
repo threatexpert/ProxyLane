@@ -67,7 +67,6 @@ def main():
 
         profile_text = """[options]
 lastselected=IPv6BlockTest
-HookLanIP=1
 DisableLLMNR=1
 DisableMDNS=1
 language=en-US

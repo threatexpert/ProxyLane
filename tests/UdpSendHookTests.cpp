@@ -30,8 +30,6 @@ public:
         p->bBlockUDP = mode == "blocked" || mode == "doh-blocked";
         p->bBlockIPv6 = mode == "ipv6-blocked";
         p->bDisableMDNS = mode == "mdns-blocked";
-        // Loopback bypass must win even when LAN interception is enabled.
-        p->bHookLanIP = mode != "loopback-lan-off";
         if (mode == "loopback-blocked") { p->bBlockUDP = TRUE; p->bBlockIPv6 = TRUE; }
         return TRUE;
     }
