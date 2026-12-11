@@ -454,7 +454,7 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 				if (client.sType == SOCK_DGRAM && pipeClientPid)
 					client.routingFlags |= PRC_CLIENT_FLAG_UDP_STATE_SUPPORTED;
 				else
-					client.routingFlags &= ~PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+					client.routingFlags &= ~(PRC_CLIENT_FLAG_UDP_UNCONNECTED | PRC_CLIENT_FLAG_UDP_CONNECTED);
 				if(client.sType==SOCK_DGRAM && pipeClientPid) {
                     BrowserQuicPolicy::Report r={client.processCreateTime,client.reserved,0};
                     BrowserQuicPolicy::Observe(m_pPRC,pipeClientPid,r);

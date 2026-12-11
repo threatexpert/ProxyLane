@@ -312,6 +312,8 @@ typedef struct _tagPRCINFO
 // Reply eligibility is based on the application's actual Winsock peer.
 #define PRC_CLIENT_FLAG_UDP_UNCONNECTED 0x00000010
 #define PRC_CLIENT_FLAG_UDP_STATE_SUPPORTED 0x00000020
+// The UDP socket has a Winsock peer (any address family). Used for logging only.
+#define PRC_CLIENT_FLAG_UDP_CONNECTED 0x00000040
 
 typedef struct _tagPRCClient
 {

@@ -19,7 +19,7 @@ public:
         const bool doh = mode.find("doh") == 0;
         p->bHookUDP = !doh && mode != "fakeip-disabled";
         p->bHookTCP = mode.find("fakeip") == 0 && mode != "fakeip-disabled";
-        p->nDNSOption = doh ? PSI_DNSOPT_DOH : PSI_DNSOPT_REMOTE;
+        p->nDNSOption = doh || mode == "single-route-doh" ? PSI_DNSOPT_DOH : PSI_DNSOPT_REMOTE;
         p->bLoopbackFakeIP = LoopbackPool();
         if (CustomPool()) p->fakeIpPool = Pool();
         if (mode == "fakeip-dns-replace" || mode == "fakeip-dns-configured") {
@@ -361,15 +361,15 @@ static void CheckEcho(const _SockAddr& target) {
     }
 }
 
-// Records the UDP connection-log events the log page turns into "(unconnected)" and "[Reply] ... Npcap".
+// Records the UDP connection-log events the log page turns into "(connected)" and "[Reply] ... Npcap".
 class UdpLog : public Log {
 public:
     volatile LONG unconnectedRoutes = 0, connectedRoutes = 0, npcapReplies = 0;
     void OnConnectionEvent(ConnectionEvent event, const LPPRCClient client, LPCWSTR) override {
         if (!client || client->sType != SOCK_DGRAM) return;
         if (event == ROUTE_PROXY)
-            InterlockedIncrement((client->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) ?
-                &unconnectedRoutes : &connectedRoutes);
+            InterlockedIncrement((client->routingFlags & PRC_CLIENT_FLAG_UDP_CONNECTED) ?
+                &connectedRoutes : &unconnectedRoutes);
         if (event == UDP_REPLY_NPCAP) InterlockedIncrement(&npcapReplies);
     }
 };
@@ -380,24 +380,42 @@ static void WaitCount(volatile LONG& value, LONG expected, const char* name)
     Check(value == expected, name);
 }
 
-static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr target, bool fake, const char* localIP)
+// AF_INET, AF_INET6 (IPv6-only) or a dual-stack AF_INET6 socket.
+static SOCKET UdpSocket(int family, bool dualStack)
+{
+    SOCKET s = socket(family, SOCK_DGRAM, 0);
+    Check(s != INVALID_SOCKET, "UDP socket");
+    if (family == AF_INET6) {
+        DWORD v6only = dualStack ? 0 : 1;
+        Check(setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (char*)&v6only, sizeof(v6only)) == 0, "IPV6_V6ONLY");
+    }
+    return s;
+}
+
+static bool IsRelayAddress(const _SockAddr& address)
+{
+    return address.IsLoopback() || (address.IsIPv4Mapped() && (ntohl(address.GetdwIP()) >> 24) == 127);
+}
+
+static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr target, bool fake, const char* localIP,
+    const char* otherIP = "192.0.2.11", int family = AF_INET, bool dualStack = false)
 {
     if (!fake) {
         // connect() before the first send (like Go's net.Dial("udp")): registration happens
         // before the native connect, but the route must be logged as connected.
-        SOCKET c = Socket(true);
+        SOCKET c = UdpSocket(family, dualStack);
         DWORD shortTimeout = 2500;
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (char*)&shortTimeout, sizeof(shortTimeout));
         const LONG before = log.unconnectedRoutes, connectedBefore = log.connectedRoutes;
         Check(connect(c, &target, target.Size()) == 0, "UDP connect before first send");
         char id = 'C', reply = 0;
         Check(send(c, &id, 1, 0) == 1 && recv(c, &reply, 1, 0) == 1 && reply == id, "connected-first UDP echo");
-        WaitCount(log.connectedRoutes, connectedBefore + 1, "connected-first route is logged");
-        Check(log.unconnectedRoutes == before, "connected-first route is not tagged unconnected");
+        WaitCount(log.connectedRoutes, connectedBefore + 1, "connected-first route is tagged connected");
+        Check(log.unconnectedRoutes == before, "connected-first route is logged once");
         closesocket(c);
     }
     const LONG routes = log.unconnectedRoutes;
-    SOCKET s = Socket(true);
+    SOCKET s = UdpSocket(family, dualStack);
     if (localIP) {
         _SockAddr local = {};
         Check(local.SetIP(localIP) && bind(s, &local, local.Size()) == 0, "bind explicit local interface");
@@ -411,17 +429,17 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
         Check(sent == 1, "state transition send");
         if (connected) {
             _SockAddr peer = {}; int size = sizeof(peer);
-            Check(getpeername(s, &peer, &size) == 0 && peer.IsLoopback() && !(peer == destination), "connected peer is the relay");
+            Check(getpeername(s, &peer, &size) == 0 && IsRelayAddress(peer) && !(peer == destination), "connected peer is the relay");
             Check(recv(s, &reply, 1, 0) == 1 && reply == id, "connected relay reply");
         } else {
             _SockAddr source = {}; int size = sizeof(source);
             Check(recvfrom(s, &reply, 1, 0, &source, &size) == 1 && reply == id, "unconnected UDP reply");
-            Check(restored ? source == destination : source.IsLoopback() && !(source == destination),
+            Check(restored ? source == destination : IsRelayAddress(source) && !(source == destination),
                 "reply source follows current mode");
         }
     };
     exchange(target, false, false);
-    WaitCount(log.unconnectedRoutes, routes + 1, "unconnected UDP route is tagged");
+    WaitCount(log.unconnectedRoutes, routes + 1, "unconnected UDP route is not tagged connected");
     Check(log.npcapReplies == 0, "relayed replies are not logged as Npcap");
     char detail[512] = {};
     Check(host->ConfigureNpcap(NpcapAction::EnableIfAuthorized, detail, sizeof(detail)) == NpcapStatus::Ready,
@@ -431,9 +449,9 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
     LONG replies = 1;
     if (!fake) {
         // Two destinations on the same socket, including a failed attempt to switch peer.
-        _SockAddr other = target; other.SetIP("192.0.2.11"); other.SetPort(10001);
+        _SockAddr other = target; Check(other.SetIP(otherIP) != FALSE, "second destination"); other.SetPort(10001);
         exchange(other, false, true);
-        WaitCount(log.unconnectedRoutes, routes + 2, "second unconnected route is tagged");
+        WaitCount(log.unconnectedRoutes, routes + 2, "second unconnected route is not tagged connected");
         WaitCount(log.npcapReplies, ++replies, "Npcap reply logged for the second route");
         Check(connect(s, &target, 1) == SOCKET_ERROR, "failed connect on unconnected socket");
         exchange(target, false, true);
@@ -443,8 +461,9 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
         exchange(target, true, false);
         Check(WSAConnect(s, &other, other.Size(), NULL, NULL, NULL, NULL) == 0, "change UDP peer");
         exchange(other, true, false);
-        sockaddr_in none = {};
-        Check(connect(s, (sockaddr*)&none, sizeof(none)) == 0, "remove UDP association");
+        SOCKADDR_STORAGE none = {};
+        Check(connect(s, (sockaddr*)&none, family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in)) == 0,
+            "remove UDP association");
         _SockAddr peer = {}; int size = sizeof(peer);
         Check(getpeername(s, &peer, &size) == SOCKET_ERROR && WSAGetLastError() == WSAENOTCONN, "native peer removed");
         exchange(other, false, true);
@@ -454,6 +473,23 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
     exchange(target, false, false);
     Sleep(100);
     Check(log.npcapReplies == replies, "Npcap replies are logged once per route");
+    closesocket(s);
+}
+
+// The SOCKS5 server may report a reply from another port of the destination host. The
+// session's only route still receives it through the local relay, with or without DoH.
+static void CheckSingleRouteFallback(const _SockAddr& target)
+{
+    SOCKET s = Socket(true);
+    DWORD timeout = 2500;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+    const char request[] = "shift-port:fallback";
+    const int length = sizeof(request) - 1;
+    Check(sendto(s, request, length, 0, &target, target.Size()) == length, "single-route send");
+    char reply[64] = {}; _SockAddr source = {}; int size = sizeof(source);
+    Check(recvfrom(s, reply, sizeof(reply), 0, &source, &size) == length && !memcmp(reply, request, length),
+        "reply from another port reaches the only route");
+    Check(source.IsLoopback(), "unmatched reply comes from the local relay, not a spoofed source");
     closesocket(s);
 }
 
@@ -471,13 +507,19 @@ int main(int argc, char** argv) {
         strcpy_s(settings.chain[0].dohUrl.szbuf, "https://dns.google/dns-query");
         strcpy_s(settings.chain[0].dohBootstrap.szbuf, "8.8.8.8");
         target.SetIP("192.168.99.1"); target.SetPort(53);
+    } else if (settings.mode == "single-route-doh") {
+        settings.chain[0].dohEnabled = 1;
+        strcpy_s(settings.chain[0].dohUrl.szbuf, "https://dns.google/dns-query");
+        strcpy_s(settings.chain[0].dohBootstrap.szbuf, "8.8.8.8");
     }
     auto proxy = GetGlobalProxyInstance();
     proxy->GetSettingsInstance()->AddInstance(&settings); proxy->GetLogInstance()->AddInstance(&log);
     Check(proxy->EnableProxy() != FALSE, "host start");
     char pipe[MAX_PATH]; proxy->GetPRCInstance()->GetPRCPipeName(pipe, sizeof(pipe));
     Check(gp_HookWinsock(pipe) != FALSE, "own hook installation");
-    if (settings.mode.find("loopback") == 0) {
+    if (settings.mode == "single-route" || settings.mode == "single-route-doh") {
+        CheckSingleRouteFallback(target);
+    } else if (settings.mode.find("loopback") == 0) {
         for (const char* address : {"127.0.0.1", "127.42.3.4", "127.255.0.1", "::1", "::ffff:127.0.0.1"})
             CheckLoopback(address);
     } else if (settings.mode == "fakeip" || settings.mode == "fakeip6" || settings.mode == "fakeip-legacy" ||
@@ -505,6 +547,13 @@ int main(int argc, char** argv) {
     } else if (settings.mode == "npcap" || settings.mode == "npcap-bound" || settings.mode == "npcap-fakeip") {
         bool fake = settings.mode == "npcap-fakeip";
         CheckNpcapTransitions(proxy, log, fake ? CheckFakeDns() : target, fake, settings.mode == "npcap-bound" ? "127.0.0.2" : nullptr);
+    } else if (settings.mode == "npcap6") {
+        _SockAddr target6 = {}; target6.SetIP("2001:db8::10"); target6.SetPort(9999);
+        CheckNpcapTransitions(proxy, log, target6, false, nullptr, "2001:db8::11", AF_INET6, false);
+    } else if (settings.mode == "npcap-dualstack") {
+        // Go's net.ListenUDP("udp", nil) uses a dual-stack AF_INET6 socket for IPv4 peers.
+        _SockAddr mapped = {}; mapped.SetIP("::ffff:192.0.2.10"); mapped.SetPort(9999);
+        CheckNpcapTransitions(proxy, log, mapped, false, nullptr, "::ffff:192.0.2.11", AF_INET6, true);
     } else if (settings.mode == "fakeip-unmapped") {
         target.SetIP("198.18.255.254");
         CheckUdpEchoOnce(target);

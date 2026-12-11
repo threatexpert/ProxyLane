@@ -384,7 +384,10 @@ void CProxyUDPTaskMgr::UpdatePeer(const PRCClient& client)
 		const auto& owner = task->m_PRCClient;
 		if (owner.dwPid == client.dwPid && owner.processCreateTime == client.processCreateTime &&
 			owner.socketGeneration == client.socketGeneration && owner.s == client.s)
+		{
 			task->m_udpUnconnected = (client.routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) != 0;
+			task->m_udpConnected = (client.routingFlags & PRC_CLIENT_FLAG_UDP_CONNECTED) != 0;
+		}
 	}
 }
 

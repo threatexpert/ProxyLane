@@ -59,6 +59,7 @@ public:
 
 private:
 	bool m_udpUnconnected = false;
+	bool m_udpConnected = false;  // Logging only; follows the application's Winsock peer.
 	BOOL MatchesProxy(const LPProxyInfo lpProxyInfo);
 	// Set while the application socket is closed but the association is kept
 	// for a same-port replacement socket. Replies keep going to the local port,
