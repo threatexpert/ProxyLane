@@ -19,7 +19,7 @@ public:
         const bool doh = mode.find("doh") == 0;
         p->bHookUDP = !doh && mode != "fakeip-disabled";
         p->bHookTCP = mode.find("fakeip") == 0 && mode != "fakeip-disabled";
-        p->nDNSOption = doh ? PSI_DNSOPT_DOH : PSI_DNSOPT_REMOTE;
+        p->nDNSOption = doh || mode == "single-route-doh" ? PSI_DNSOPT_DOH : PSI_DNSOPT_REMOTE;
         p->bLoopbackFakeIP = LoopbackPool();
         if (CustomPool()) p->fakeIpPool = Pool();
         if (mode == "fakeip-dns-replace" || mode == "fakeip-dns-configured") {
@@ -457,6 +457,23 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
     closesocket(s);
 }
 
+// The SOCKS5 server may report a reply from another port of the destination host. The
+// session's only route still receives it through the local relay, with or without DoH.
+static void CheckSingleRouteFallback(const _SockAddr& target)
+{
+    SOCKET s = Socket(true);
+    DWORD timeout = 2500;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+    const char request[] = "shift-port:fallback";
+    const int length = sizeof(request) - 1;
+    Check(sendto(s, request, length, 0, &target, target.Size()) == length, "single-route send");
+    char reply[64] = {}; _SockAddr source = {}; int size = sizeof(source);
+    Check(recvfrom(s, reply, sizeof(reply), 0, &source, &size) == length && !memcmp(reply, request, length),
+        "reply from another port reaches the only route");
+    Check(source.IsLoopback(), "unmatched reply comes from the local relay, not a spoofed source");
+    closesocket(s);
+}
+
 int main(int argc, char** argv) {
     Check(argc == 3, "arguments: socks-port mode");
     IsolateTestProcess(); WSADATA ws; WSAStartup(MAKEWORD(2, 2), &ws);
@@ -471,13 +488,19 @@ int main(int argc, char** argv) {
         strcpy_s(settings.chain[0].dohUrl.szbuf, "https://dns.google/dns-query");
         strcpy_s(settings.chain[0].dohBootstrap.szbuf, "8.8.8.8");
         target.SetIP("192.168.99.1"); target.SetPort(53);
+    } else if (settings.mode == "single-route-doh") {
+        settings.chain[0].dohEnabled = 1;
+        strcpy_s(settings.chain[0].dohUrl.szbuf, "https://dns.google/dns-query");
+        strcpy_s(settings.chain[0].dohBootstrap.szbuf, "8.8.8.8");
     }
     auto proxy = GetGlobalProxyInstance();
     proxy->GetSettingsInstance()->AddInstance(&settings); proxy->GetLogInstance()->AddInstance(&log);
     Check(proxy->EnableProxy() != FALSE, "host start");
     char pipe[MAX_PATH]; proxy->GetPRCInstance()->GetPRCPipeName(pipe, sizeof(pipe));
     Check(gp_HookWinsock(pipe) != FALSE, "own hook installation");
-    if (settings.mode.find("loopback") == 0) {
+    if (settings.mode == "single-route" || settings.mode == "single-route-doh") {
+        CheckSingleRouteFallback(target);
+    } else if (settings.mode.find("loopback") == 0) {
         for (const char* address : {"127.0.0.1", "127.42.3.4", "127.255.0.1", "::1", "::ffff:127.0.0.1"})
             CheckLoopback(address);
     } else if (settings.mode == "fakeip" || settings.mode == "fakeip6" || settings.mode == "fakeip-legacy" ||

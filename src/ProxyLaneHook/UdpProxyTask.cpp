@@ -838,7 +838,7 @@ BOOL CUdpProxyTask::ForwardServerDatagram(_SockAddr source,
 	if (!selected && domainCandidateCount == 1)
 		selected = domainCandidate;
 	const bool matched = selected != NULL;
-	if (!selected && !m_ProxyInfo.dohEnabled && domainCandidateCount == 0 && m_routes.size() == 1 &&
+	if (!selected && domainCandidateCount == 0 && m_routes.size() == 1 &&
 		m_routes.front().peer &&
 		m_routes.front().peer->GetSocketHandle() != INVALID_SOCKET)
 		selected = &m_routes.front();

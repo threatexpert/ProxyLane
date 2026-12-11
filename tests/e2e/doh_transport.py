@@ -111,6 +111,10 @@ class Proxy:
                                 payload = packet[{1: 10, 4: 22}.get(packet[3], 7 + packet[4]):]
                                 if payload.startswith(b"delay:"):
                                     time.sleep(0.4)
+                                if payload.startswith(b"shift-port:") and packet[3] == 1:
+                                    # Report the reply as coming from the next port of the same host.
+                                    port = struct.unpack("!H", packet[8:10])[0]
+                                    packet = packet[:8] + struct.pack("!H", port + 1) + packet[10:]
                                 udp.sendto(packet, source)
                     assert cmd == 1
                 else:

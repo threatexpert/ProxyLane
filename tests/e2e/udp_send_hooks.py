@@ -13,6 +13,8 @@ def run(host, mode):
         "fakeip6": ((name, 9999, 3), None, 120),
         "normal": (None, None, 120),
         "rebind": (None, None, 5),
+        "single-route": (None, None, 1),
+        "single-route-doh": (None, None, 1),
         "npcap": (None, None, 11),
         "npcap-bound": (None, None, 11),
         "npcap-fakeip": ((name, 9999, 3), None, 3),
@@ -52,7 +54,7 @@ if __name__ == "__main__":
     isolate_controller()
     for mode in ["loopback", "loopback-lan-off", "loopback-blocked", "fakeip", "fakeip6", "fakeip-legacy", "fakeip-custom",
                  "fakeip-unmapped", "fakeip-disabled", "fakeip-dns-replace", "fakeip-dns-configured",
-                 "fakeip-dns-no-replace", "normal", "rebind", "blocked", "doh-blocked",
+                 "fakeip-dns-no-replace", "normal", "rebind", "single-route", "single-route-doh", "blocked", "doh-blocked",
                  "ipv6-blocked", "mdns-blocked"]:
         run(args.host, mode)
     if args.npcap:
