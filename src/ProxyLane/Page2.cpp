@@ -514,10 +514,10 @@ void CPage2::OnConnectionEvent(ConnectionEvent event, const LPPRCClient client,
 		endpoint = Localization::Get(_T("common.unknown"));
 	CString transport = client->sType == SOCK_DGRAM ? _T("UDP") :
 		client->sType == SOCK_STREAM ? _T("TCP") : _T("Socket");
-	// Unconnected UDP sockets are the ones whose replies can keep their original source.
+	// UDP sockets with a Winsock peer (connect() before the first send).
 	if ((event == ROUTE_PROXY || event == ROUTE_DIRECT) && client->sType == SOCK_DGRAM &&
-		(client->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED))
-		transport += _T(" (unconnected)");
+		(client->routingFlags & PRC_CLIENT_FLAG_UDP_CONNECTED))
+		transport += _T(" (connected)");
 	AddLogText(Localization::Format(key, static_cast<LPCTSTR>(name), client->dwPid,
 		static_cast<LPCTSTR>(endpoint), static_cast<LPCTSTR>(transport)));
 }

@@ -361,15 +361,15 @@ static void CheckEcho(const _SockAddr& target) {
     }
 }
 
-// Records the UDP connection-log events the log page turns into "(unconnected)" and "[Reply] ... Npcap".
+// Records the UDP connection-log events the log page turns into "(connected)" and "[Reply] ... Npcap".
 class UdpLog : public Log {
 public:
     volatile LONG unconnectedRoutes = 0, connectedRoutes = 0, npcapReplies = 0;
     void OnConnectionEvent(ConnectionEvent event, const LPPRCClient client, LPCWSTR) override {
         if (!client || client->sType != SOCK_DGRAM) return;
         if (event == ROUTE_PROXY)
-            InterlockedIncrement((client->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) ?
-                &unconnectedRoutes : &connectedRoutes);
+            InterlockedIncrement((client->routingFlags & PRC_CLIENT_FLAG_UDP_CONNECTED) ?
+                &connectedRoutes : &unconnectedRoutes);
         if (event == UDP_REPLY_NPCAP) InterlockedIncrement(&npcapReplies);
     }
 };
@@ -392,8 +392,8 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
         Check(connect(c, &target, target.Size()) == 0, "UDP connect before first send");
         char id = 'C', reply = 0;
         Check(send(c, &id, 1, 0) == 1 && recv(c, &reply, 1, 0) == 1 && reply == id, "connected-first UDP echo");
-        WaitCount(log.connectedRoutes, connectedBefore + 1, "connected-first route is logged");
-        Check(log.unconnectedRoutes == before, "connected-first route is not tagged unconnected");
+        WaitCount(log.connectedRoutes, connectedBefore + 1, "connected-first route is tagged connected");
+        Check(log.unconnectedRoutes == before, "connected-first route is logged once");
         closesocket(c);
     }
     const LONG routes = log.unconnectedRoutes;
@@ -421,7 +421,7 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
         }
     };
     exchange(target, false, false);
-    WaitCount(log.unconnectedRoutes, routes + 1, "unconnected UDP route is tagged");
+    WaitCount(log.unconnectedRoutes, routes + 1, "unconnected UDP route is not tagged connected");
     Check(log.npcapReplies == 0, "relayed replies are not logged as Npcap");
     char detail[512] = {};
     Check(host->ConfigureNpcap(NpcapAction::EnableIfAuthorized, detail, sizeof(detail)) == NpcapStatus::Ready,
@@ -433,7 +433,7 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
         // Two destinations on the same socket, including a failed attempt to switch peer.
         _SockAddr other = target; other.SetIP("192.0.2.11"); other.SetPort(10001);
         exchange(other, false, true);
-        WaitCount(log.unconnectedRoutes, routes + 2, "second unconnected route is tagged");
+        WaitCount(log.unconnectedRoutes, routes + 2, "second unconnected route is not tagged connected");
         WaitCount(log.npcapReplies, ++replies, "Npcap reply logged for the second route");
         Check(connect(s, &target, 1) == SOCKET_ERROR, "failed connect on unconnected socket");
         exchange(target, false, true);

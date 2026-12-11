@@ -76,6 +76,7 @@ BOOL CUdpProxyTask::SetTaskInfo(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo
 	{
 		m_PRCClient = *lpPRCClient;
 		m_udpUnconnected = (lpPRCClient->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) != 0;
+		m_udpConnected = (lpPRCClient->routingFlags & PRC_CLIENT_FLAG_UDP_CONNECTED) != 0;
 		m_ProxyInfo = *lpProxyInfo;
         if (DohPolicy::Intercept(m_PRCClient, m_ProxyInfo)) {
             IProxySettings* settings = m_pTaskmgr->m_pPRC->m_pGlobalProxy->GetSettingsInstance();
@@ -322,6 +323,7 @@ VOID CUdpProxyTask::AdoptSocket(const LPPRCClient lpPRCClient)
 	m_PRCClient.socketGeneration = lpPRCClient->socketGeneration;
 	m_PRCClient.dwTid = lpPRCClient->dwTid;
 	m_udpUnconnected = (lpPRCClient->routingFlags & PRC_CLIENT_FLAG_UDP_UNCONNECTED) != 0;
+	m_udpConnected = (lpPRCClient->routingFlags & PRC_CLIENT_FLAG_UDP_CONNECTED) != 0;
 	for (UdpRouteList::iterator it = m_routes.begin(); it != m_routes.end(); ++it)
 	{
 		it->client.s = lpPRCClient->s;
@@ -752,10 +754,10 @@ BOOL CUdpProxyTask::ForwardClientDatagram(CPRCUdpPeer *routePeer,
 				// The route keeps the registration snapshot, taken before a native
 				// connect(); log the socket's current state instead.
 				PRCClient logged = it->client;
-				if (m_udpUnconnected)
-					logged.routingFlags |= PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+				if (m_udpConnected)
+					logged.routingFlags |= PRC_CLIENT_FLAG_UDP_CONNECTED;
 				else
-					logged.routingFlags &= ~PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+					logged.routingFlags &= ~PRC_CLIENT_FLAG_UDP_CONNECTED;
 				LogUdpFirstDatagram(m_pTaskmgr->m_pPRC, &logged,
 					&m_ProxyInfo);
                 it->quicTarget=target;

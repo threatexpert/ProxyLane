@@ -1579,9 +1579,12 @@ void CHookWinsock::ReadUdpPeer(PRCClient& client, _SockAddr& peer)
 	SOCKADDR_STORAGE address = {};
 	int length = sizeof(address);
 	peer.Clear();
-	client.routingFlags &= ~PRC_CLIENT_FLAG_UDP_UNCONNECTED;
+	client.routingFlags &= ~(PRC_CLIENT_FLAG_UDP_UNCONNECTED | PRC_CLIENT_FLAG_UDP_CONNECTED);
 	if (CallTrampoline(getpeername)((SOCKET)client.s, (SOCKADDR*)&address, &length) == 0)
+	{
 		NormalizeSocketAddress((SOCKADDR*)&address, length, &peer);
+		client.routingFlags |= PRC_CLIENT_FLAG_UDP_CONNECTED;
+	}
 	else if (WSAGetLastError() == WSAENOTCONN)
 	{
 		// A dual-stack socket may have a normalized IPv4 destination.
