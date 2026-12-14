@@ -60,7 +60,7 @@ struct Worker::Impl
     std::atomic<bool> cancelApply{false};
     struct Pause { Text reason; };
     bool dirty = false, rebuild = false;
-    Paths pending, desired;
+    Paths pending, removals, desired;
     std::map<Text, Change *, Less> watches;
     size_t outstanding = 0;
     std::thread thread;
@@ -125,10 +125,14 @@ struct Worker::Impl
                 while (offset < bytes)
                 {
                     auto f = reinterpret_cast<const FILE_NOTIFY_INFORMATION *>((BYTE *)c->buffer + offset);
-                    pending.insert(Join(c->path, Text(f->FileName, f->FileNameLength / sizeof(WCHAR))));
-                    if (pending.size() > 8192)
+                    const Text path = Join(c->path, Text(f->FileName, f->FileNameLength / sizeof(WCHAR)));
+                    const bool removed = f->Action == FILE_ACTION_REMOVED || f->Action == FILE_ACTION_RENAMED_OLD_NAME;
+                    (removed ? pending : removals).erase(path);
+                    (removed ? removals : pending).insert(path);
+                    if (pending.size() + removals.size() > 8192)
                     {
                         pending.clear();
+                        removals.clear();
                         rebuild = true;
                         break;
                     }
@@ -171,6 +175,7 @@ struct Worker::Impl
         desired.clear();
         Trim();
         pending.clear();
+        removals.clear();
     }
     void Save(const Entry &e)
     {
@@ -189,7 +194,12 @@ struct Worker::Impl
         ledger.erase(e.path);
         dirty = true;
     }
-    void Ensure(const Text &path)
+    void EnsureRule(const Text &path, const Paths *verified, bool createIfMissing)
+    {
+        if (!verified || !verified->count(path))
+            firewall->Ensure(path, config.GroupsFor(path), createIfMissing);
+    }
+    void Ensure(const Text &path, const Paths *verified = nullptr)
     {
         ++checked;
         Entry e{path, L"pending", {}, 0};
@@ -205,7 +215,7 @@ struct Worker::Impl
             {
                 if (!ledger.count(path))
                     Save(e);
-                firewall->Ensure(path, config.GroupsFor(path));
+                EnsureRule(path, verified, true);
                 e.state = health.empty() ? L"active" : L"failed";
                 e.error = health;
             }
@@ -218,14 +228,14 @@ struct Worker::Impl
             Save(e);
         }
     }
-    void Review(Entry e, bool force)
+    void Review(Entry e, bool force, const Paths *verified = nullptr)
     {
         try
         {
             DWORD attr = GetFileAttributesW(e.path.c_str());
             if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
             {
-                Ensure(e.path);
+                Ensure(e.path, verified);
                 return;
             }
             DWORD err = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_FILE_NOT_FOUND;
@@ -248,7 +258,7 @@ struct Worker::Impl
                 if (!e.missing)
                     e.missing = now;
             }
-            firewall->Ensure(e.path, config.GroupsFor(e.path), false);
+            EnsureRule(e.path, verified, false);
             e.error.clear();
             Save(e);
         }
@@ -259,10 +269,22 @@ struct Worker::Impl
             Save(e);
         }
     }
-    Visitor Visit(Paths &seen, bool requireProfile)
+    void PrioritizeArrivals(Paths &scanned)
+    {
+        if (!watching || Stopping() || cancelApply || !Set(profile))
+            return;
+        // Directory completions run on this thread only at alertable waits.
+        // Take one batch between checks so a busy directory cannot starve the scan.
+        SleepEx(0, TRUE);
+        if (!pending.empty())
+            Changes(pending, &scanned);
+    }
+    // Only the full scan can reuse its snapshot. Notifications always check live rules.
+    Visitor Visit(Paths &seen, bool requireProfile, const Paths *verified = nullptr)
     {
         return Visitor{[this, requireProfile] { return Stopping() || cancelApply || (requireProfile && !Set(profile)); },
-                       [this](const Text &d) {
+                       [this, &seen, verified](const Text &d) {
+                           if (verified) PrioritizeArrivals(seen);
                            try
                            {
                                Watch(d);
@@ -272,9 +294,10 @@ struct Worker::Impl
                                problem = d + L" — " + e.message;
                            }
                        },
-                       [this, &seen](const Text &p) {
+                       [this, &seen, verified](const Text &p) {
+                           if (verified) PrioritizeArrivals(seen);
                            if (seen.insert(p).second)
-                               Ensure(p);
+                               Ensure(p, verified);
                        },
                        [this](const Text &p, DWORD e) {
                            try
@@ -287,11 +310,11 @@ struct Worker::Impl
                            }
                        }};
     }
-    void Full(bool discover, bool cleanup)
+    void Full(bool discover, bool cleanup, const Paths &verified)
     {
         desired.clear();
         Paths seen;
-        auto visitor = Visit(seen, !discover && watching);
+        auto visitor = Visit(seen, !discover && watching, &verified);
         if (discover || watching)
             for (auto &r : config.rules)
             {
@@ -299,6 +322,7 @@ struct Worker::Impl
                     return;
                 Scan(r, stateFolder, visitor);
             }
+        PrioritizeArrivals(seen);
         Trim();
         std::vector<Entry> existing;
         for (auto &it : ledger)
@@ -308,10 +332,13 @@ struct Worker::Impl
         {
             if (visitor.cancelled())
                 return;
+            PrioritizeArrivals(seen);
+            if (seen.count(e.path))
+                continue;
             bool matches =
                 std::any_of(config.rules.begin(), config.rules.end(), [&](const Rule &r) { return r.Matches(e.path); });
             if (matches)
-                Review(e, cleanup);
+                Review(e, cleanup, &verified);
             else
                 try
                 {
@@ -325,10 +352,10 @@ struct Worker::Impl
                 }
         }
     }
-    void Changes()
+    void Changes(Paths &queue, Paths *scanned = nullptr)
     {
         Paths seen, changes;
-        changes.swap(pending);
+        changes.swap(queue);
         auto visitor = Visit(seen, true);
         for (auto &p : changes)
         {
@@ -381,6 +408,8 @@ struct Worker::Impl
                      seen.insert(p).second)
                 Ensure(p);
         }
+        if (scanned)
+            scanned->insert(seen.begin(), seen.end());
     }
     DWORD Failed() const
     {
@@ -469,13 +498,14 @@ struct Worker::Impl
             }
             firewall = open ? open() : StoreFirewall(config);
             // The firewall persists independently of a portable drive or its status cache.
-            for (const auto &path : firewall->InstalledPaths())
+            const auto snapshot = firewall->Inspect(&config);
+            for (const auto &path : snapshot.installed)
                 if (!ledger.count(path)) Save({path, L"pending", {}, 0});
             health = firewall->Health();
             problem = health;
             checked = 0;
             Publish(true);
-            Full(apply, cleanup);
+            Full(apply, cleanup, snapshot.verified);
             CheckCancel();
             if (apply && !Stopping() && problem.empty() && !Failed())
                 applied = config.version;
@@ -483,13 +513,17 @@ struct Worker::Impl
         }
         else if (watching && Set(profile))
         {
-            Changes();
+            Changes(pending);
+            Changes(removals);
             CheckCancel();
             if (dirty || !problem.empty())
                 Publish(false);
         }
         else
+        {
             pending.clear();
+            removals.clear();
+        }
     }
     void Loop()
     {
@@ -524,6 +558,13 @@ struct Worker::Impl
             busy = false;
             if (full)
                 last = GetTickCount();
+            // A completion consumed during Full() will not wake the next wait.
+            if (rebuild || (watching && (!pending.empty() || !removals.empty())))
+            {
+                full = rebuild;
+                rebuild = false;
+                continue;
+            }
             full = false;
             DWORD period = (!problem.empty() || Failed()) ? 60000 : 1800000;
             DWORD elapsed = GetTickCount() - last;

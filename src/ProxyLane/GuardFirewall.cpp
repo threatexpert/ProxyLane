@@ -72,50 +72,65 @@ class Firewall : public Policy
         return IdentityName(owner + L"\n" + path);
     }
 
-    void IndexRules()
+    FirewallSnapshot Inspect(const Config *config) override
     {
-        if (!indexed)
+        FirewallSnapshot snapshot;
+        CComPtr<IUnknown> unknown;
+        Check(rules->get__NewEnum(&unknown));
+        CComQIPtr<IEnumVARIANT> it(unknown);
+        if (!it)
+            Check(E_NOINTERFACE);
+        std::map<Text, Text, Less> names;
+        for (;;)
         {
-            CComPtr<IUnknown> unknown;
-            Check(rules->get__NewEnum(&unknown));
-            CComQIPtr<IEnumVARIANT> it(unknown);
-            if (!it)
-                Check(E_NOINTERFACE);
-            std::map<Text, Text, Less> names;
-            for (;;)
+            CComVariant item;
+            HRESULT hr = it->Next(1, &item, nullptr);
+            if (hr == S_FALSE)
+                break;
+            Check(hr);
+            CComQIPtr<INetFwRule> rule(item.vt == VT_DISPATCH ? item.pdispVal : nullptr);
+            if (!rule)
+                continue;
+            Text name = Get(rule, &INetFwRule::get_Name);
+            if (name.compare(0, wcslen(group), group)) continue;
+            if (Get(rule, &INetFwRule::get_Grouping) != group) continue;
+            Text app = Get(rule, &INetFwRule::get_ApplicationName);
+            if (app.empty()) continue;
+            const Text id = RuleId(app);
+            const Text suffix = L" · " + id.substr(wcslen(group) + 1);
+            if (name != id && !(name.compare(wcslen(group), 2, L" [") == 0 && name.size() >= suffix.size() &&
+                                name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0))
+                continue;
+            names[app] = name;
+            if (!snapshot.installed.insert(app).second)
             {
-                CComVariant item;
-                HRESULT hr = it->Next(1, &item, nullptr);
-                if (hr == S_FALSE)
-                    break;
-                Check(hr);
-                CComQIPtr<INetFwRule> rule(item.vt == VT_DISPATCH ? item.pdispVal : nullptr);
-                if (!rule)
-                    continue;
-                Text name = Get(rule, &INetFwRule::get_Name);
-                if (name.compare(0, wcslen(group), group)) continue;
-                if (Get(rule, &INetFwRule::get_Grouping) != group) continue;
-                Text app = Get(rule, &INetFwRule::get_ApplicationName);
-                if (app.empty()) continue;
-                const Text id = RuleId(app);
-                const Text suffix = L" · " + id.substr(wcslen(group) + 1);
-                if (name == id || (name.compare(wcslen(group), 2, L" [") == 0 && name.size() >= suffix.size() &&
-                                   name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0))
-                    names[app] = name;
+                snapshot.verified.erase(app);
+                continue;
             }
-            groupedNames.swap(names);
-            indexed = true;
+            if (!config || name != DisplayName(app, config->GroupsFor(app), id))
+                continue;
+            try
+            {
+                if (CorrectScope(rule))
+                    snapshot.verified.insert(app);
+            }
+            catch (const Error &)
+            {
+                // Retry this path individually so one unreadable rule cannot abort the scan.
+            }
         }
+        groupedNames.swap(names);
+        indexed = true;
+        return snapshot;
     }
     Text CurrentName(const Text &path)
     {
-        IndexRules();
+        if (!indexed) Inspect(nullptr);
         auto at = groupedNames.find(path);
         return at == groupedNames.end() ? RuleId(path) : at->second;
     }
-    Text DisplayName(const Text &path, Text groups)
+    Text DisplayName(const Text &path, Text groups, const Text &id)
     {
-        Text id = RuleId(path);
         if (groups.empty())
             return id;
         // NetFwRule forbids a vertical bar. Keep the original group text in PL.
@@ -155,13 +170,6 @@ class Firewall : public Policy
         Check(policy.CoCreateInstance(__uuidof(NetFwPolicy2)));
         Check(policy->get_Rules(&rules));
     }
-    Paths InstalledPaths() override
-    {
-        IndexRules();
-        Paths paths;
-        for (const auto &entry : groupedNames) paths.insert(entry.first);
-        return paths;
-    }
     Text Health() override
     {
         long profiles;
@@ -188,7 +196,7 @@ class Firewall : public Policy
     void Ensure(const Text &path, const Text &groups, bool createIfMissing) override
     {
         Text current = CurrentName(path);
-        Text target = DisplayName(path, groups);
+        Text target = DisplayName(path, groups, RuleId(path));
         CComBSTR id(target.c_str());
         auto r = Owned(path, CComBSTR(current.c_str()));
         bool add = !r;

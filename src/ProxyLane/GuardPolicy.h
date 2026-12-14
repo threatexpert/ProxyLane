@@ -109,13 +109,17 @@ struct Visitor
     std::function<void(const Text &, DWORD)> error;
 };
 void Scan(const Rule &rule, const Text &stateFolder, const Visitor &visit, const Text &start = Text(), bool early = false);
+struct FirewallSnapshot
+{
+    Paths installed, verified;
+};
 class Policy
 {
   public:
     virtual ~Policy()
     {
     }
-    virtual Paths InstalledPaths() { return {}; }
+    virtual FirewallSnapshot Inspect(const Config *config) { return {}; }
     virtual Text Health() = 0;
     virtual void Ensure(const Text &path, const Text &groups = {}, bool createIfMissing = true) = 0;
     virtual void Remove(const Text &path) = 0;

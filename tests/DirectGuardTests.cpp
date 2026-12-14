@@ -32,8 +32,11 @@ struct State
 {
     std::mutex lock;
     Paths paths;
+    Paths verified;
+    std::atomic<unsigned> inspections{0};
     Text failAdd, failRemove;
     unsigned delay = 0;
+    std::vector<Text> checks;
     std::map<Text, Text, Less> groups;
     Text Group(const Text &path)
     {
@@ -54,6 +57,12 @@ struct Fake : Policy
     Fake(State &s) : s(s)
     {
     }
+    FirewallSnapshot Inspect(const Config *) override
+    {
+        std::lock_guard<std::mutex> l(s.lock);
+        ++s.inspections;
+        return {s.paths, s.verified};
+    }
     Text Health() override
     {
         return {};
@@ -61,6 +70,7 @@ struct Fake : Policy
     void Ensure(const Text &p, const Text &groups, bool createIfMissing) override
     {
         std::lock_guard<std::mutex> l(s.lock);
+        s.checks.push_back(p);
         if (s.delay) Sleep(s.delay);
         if (!createIfMissing && !s.paths.count(p)) return;
         s.groups[p] = groups;
@@ -275,7 +285,19 @@ void Test(bool live)
             f->Ensure(app, L"A / B");
             Expect(installed(combined) && !installed(ungrouped), "add group to existing block");
             f = StoreFirewall(cfg);
+            auto snapshot = f->Inspect(&cfg);
+            Expect(snapshot.installed.count(app) && snapshot.verified.count(app), "verify scope during enumeration");
+            Config renamed = cfg;
+            renamed.rules = {one};
+            Expect(!f->Inspect(&renamed).verified.count(app), "group change requires a live update");
+            CComPtr<INetFwRule> block;
+            Check(rules->Item(CComBSTR(combined.c_str()), &block));
+            Check(block->put_Enabled(VARIANT_FALSE));
+            snapshot = f->Inspect(&cfg);
+            Expect(snapshot.installed.count(app) && !snapshot.verified.count(app), "detect disabled rule on recheck");
+            f->Ensure(app, cfg.GroupsFor(app));
             f->Verify(app);
+            Expect(f->Inspect(&cfg).verified.count(app) != 0, "repaired block passes the next enumeration");
             f->Ensure(app, L"办公|工具");
             Expect(installed(changed) && !installed(combined), "change group on existing block after restart");
             f->Ensure(app, L"办公|工具");
@@ -331,6 +353,26 @@ void Test(bool live)
         Expect(state.Group(app) == L"A / B" && state.Group(other) == L"B", "aggregate overlapping groups per path");
         Wait([&] { return WaitForSingleObject(monitoring, 0) == WAIT_OBJECT_0 && w.Monitoring(); },
              "signal live protection after initial scan and watcher setup");
+        {
+            std::lock_guard<std::mutex> lock(state.lock);
+            state.verified.insert(app);
+            state.checks.clear();
+        }
+        const unsigned scans = state.inspections;
+        w.Refresh();
+        Wait([&] { return state.inspections > scans && !w.Applying() && w.Monitoring(); },
+             "explicit recheck completes");
+        File(Join(v1, L"ignored.txt"));
+        DeleteFileW(app.c_str());
+        Wait([&] { return row(app).state == L"missing"; }, "live removal checks a previously verified path");
+        File(app);
+        Wait([&] { return row(app).state == L"active"; }, "same-path arrival bypasses the previous snapshot");
+        {
+            std::lock_guard<std::mutex> lock(state.lock);
+            Expect(state.inspections == scans + 1 && state.checks == std::vector<Text>{other, app, app},
+                   "only unverified paths need a lookup and unrelated files do not trigger rechecks");
+            state.verified.clear();
+        }
         auto renamed = one;
         renamed.group = L"Tools";
         edit({renamed, all, renamed});
@@ -424,7 +466,7 @@ void Test(bool live)
         File(Join(batch, std::to_wstring(i) + L".exe"));
     auto future = Join(batch, L"future");
     fresh.watch = true;
-    fresh.rules = {Pattern(L"Batch", Join(batch, L"*.exe")), Pattern(L"Future", Join(future, L"*"))};
+    fresh.rules = {Pattern(L"Future", Join(future, L"*"), true), Pattern(L"Batch", Join(batch, L"*.exe"))};
     Commit(independent, fresh);
     // Retain an actual old-format XML file during quota recovery.
     const Text xmlPath = Join(independent, configFilename);
@@ -451,8 +493,31 @@ void Test(bool live)
         File(next);
         Wait([&] { return bulk.Has(next) && ReadSummary(independent).active == 51 && w.Monitoring(); },
              "new directory and 51st path protected without another approval");
+
+        // The first directory has already been scanned when the slow batch starts.
+        // Only a directory notification can discover these paths before the batch ends.
+        const auto staged = Join(dir, L"staged-update"), version = Join(future, L"App-2");
+        const auto update = Join(version, L"app.exe"), added = Join(future, L"helper.exe");
+        Make(staged);
+        File(Join(staged, L"app.exe"));
+        {
+            std::lock_guard<std::mutex> lock(bulk.lock);
+            bulk.checks.clear();
+        }
+        w.Refresh();
+        Wait([&] { return !w.Monitoring() && w.Checked() >= 2 && w.Checked() < 25; }, "full review entered the slow batch");
+        File(added);
+        if (!MoveFileW(staged.c_str(), version.c_str())) Win(GetLastError());
+        Wait([&] { return w.Monitoring() && ReadSummary(independent).active == 53; },
+             "full review resumes after the new file and version directory");
+        std::lock_guard<std::mutex> lock(bulk.lock);
+        const auto &checks = bulk.checks;
+        Expect(checks.size() == 53 && Within(checks.back(), batch) &&
+                   std::count(checks.begin(), checks.end(), added) == 1 &&
+                   std::count(checks.begin(), checks.end(), update) == 1,
+               "both arrivals precede remaining checks and are protected once");
     }
-    unsigned expected = 51;
+    unsigned expected = 53;
     for (const Text reason : {L"已达到授权的路径数量。请打开配置，核对并保存后继续。",
                               L"Approved path limit reached. Review the rules and save to continue."})
     {

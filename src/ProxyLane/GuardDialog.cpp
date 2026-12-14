@@ -657,6 +657,7 @@ struct Details : Dialog
             const auto saved = Load(root, true);
             auto fw = StoreFirewall(saved);
             auto health = fw->Health();
+            const auto snapshot = fw->Inspect(&saved);
             for (auto &pair : ledger)
             {
                 if (job.stop)
@@ -668,7 +669,8 @@ struct Details : Dialog
                 if (e.state == L"active")
                     try
                     {
-                        fw->Verify(e.path);
+                        if (!snapshot.verified.count(e.path))
+                            fw->Verify(e.path);
                         if (!health.empty())
                             throw Error{health};
                     }
