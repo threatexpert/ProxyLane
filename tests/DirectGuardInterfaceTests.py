@@ -66,6 +66,10 @@ def check_manager(root):
         rules = win32gui.GetDlgItem(form, 5202)
         assert win32gui.GetClassName(rules) == "SysListView32"
         assert win32gui.SendMessage(rules, 0x1004) == 2  # LVM_GETITEMCOUNT
+        def result_is(row, expected):
+            with closing(ChainView(rules, {})) as accessible:
+                return f"Result: {expected}" in accessible.description(row)
+
         def check_button(window, control):
             style = win32gui.GetWindowLong(win32gui.GetDlgItem(window, control), -16)
             assert style & 0xf == 0xb, "expected a shared owner-drawn button"
@@ -140,6 +144,7 @@ def check_manager(root):
         assert win32gui.SendMessage(watch, 0x00f0) == 1  # BM_GETCHECK
         wait_for(lambda: text(form, 5232) == "Unsaved changes", "draft monitoring change is pending")
         assert text(form, 5230) == "File monitoring is off"
+        wait_for(lambda: result_is(0, "1 protected"), "changing monitoring preserves existing results")
         command(form, 0xE12A)  # ID_EDIT_SELECT_ALL
         wait_for(lambda: win32gui.SendMessage(rules, 0x1032) == 2, "multiple selected rows")
         assert not win32gui.IsWindowEnabled(win32gui.GetDlgItem(form, 5204))
@@ -149,6 +154,7 @@ def check_manager(root):
         check_control_heights(group, 5201, 1, 2)
         check_button(group, 1)
         command(group, 1)
+        wait_for(lambda: all(result_is(i, "Unsaved") for i in range(2)), "regrouped rules are drafts")
         command(form, 5206)
         wait_for(lambda: win32gui.IsWindowEnabled(win32gui.GetDlgItem(form, 5206)), "group save")
         store = root / "tests/bin/x64/Release" / ("PL-native-guard-" + fixture) / "ProxyLane.DirectGuard.xml"
@@ -259,6 +265,8 @@ def check_manager(root):
         command(confirm, 7)  # IDNO
         wait_for(lambda: win32gui.IsWindowEnabled(win32gui.GetDlgItem(form, 5206)), "declined bulk save")
         assert len(ET.parse(store).getroot().findall("rule")) == 2
+        assert result_is(0, "1 protected") and result_is(1, "1 failed")
+        assert result_is(2, "Unsaved"), "background refresh must not report no matches for a draft"
         command(form, 5206)
         confirm = dialog(proc.pid, "Confirm firewall rules")
         command(confirm, 6)  # IDYES
@@ -277,6 +285,7 @@ def check_manager(root):
                     command(hwnd, 6)
             return "Protected programs: 56" in text(form, 5231)
         wait_for(resumed, "explicit resume applies remaining rules")
+        wait_for(lambda: result_is(2, "55 protected"), "draft result replaced after apply")
         command(form, 0xE12A)
         wait_for(lambda: win32gui.SendMessage(rules, 0x1032) == 3, "select all three")
         command(form, 5205)
@@ -410,6 +419,14 @@ def check_manager(root):
         assert [r.get("path") for r in saved] == patterns
         assert [r.get("group") for r in saved] == ["Pasted", "Pasted", "More"]
         assert all(r.get("recursive") == "true" for r in saved)
+        command(form, 5203)
+        editor = dialog(proc.pid, "Program path rule")
+        win32gui.SendMessage(win32gui.GetDlgItem(editor, 5211), 0x000C, 0, str(store.parent / "absent.exe"))
+        command(editor, 1)
+        wait_for(lambda: win32gui.SendMessage(rules, 0x1004) == count + 1, "new unmatched draft")
+        assert result_is(count, "Unsaved")
+        command(form, 5206)
+        wait_for(lambda: result_is(count, "No matching programs"), "empty result only after applying")
         command(form, 2)
         assert proc.wait(timeout=10) == 0
     finally:

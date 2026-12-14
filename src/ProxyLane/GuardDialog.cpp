@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <thread>
+#include <tuple>
 
 namespace Guard
 {
@@ -854,7 +855,8 @@ struct Manager : Dialog
     HANDLE show, profile;
     bool dirty = false;
     Config config, saving;
-    bool hasSavedRules;
+    using RuleKey = std::tuple<Text, Text, bool>;
+    std::map<RuleKey, Text> savedResults;
     CStatusLabel monitorState, note;
     Job loadJob, inspectJob, saveJob;
     std::atomic<unsigned> additions{0};
@@ -868,8 +870,14 @@ struct Manager : Dialog
 
     Manager(HANDLE o, const Text &root, Worker &worker, HANDLE show, HANDLE profile)
         : Dialog(IDD_GUARD_MANAGER, o), root(root), worker(worker), show(show), profile(profile),
-          config(Load(root, true)), hasSavedRules(!config.rules.empty())
+          config(Load(root, true))
     {
+        for (const auto &rule : config.rules)
+            savedResults.emplace(Key(rule), L"…");
+    }
+    static RuleKey Key(const Rule &rule)
+    {
+        return {rule.path, rule.group, rule.recursive};
     }
     ~Manager()
     {
@@ -910,7 +918,9 @@ struct Manager : Dialog
             int row = List().InsertItem((int)i, r.path.c_str());
             List().SetItemText(row, 1, r.group.c_str());
             List().SetItemText(row, 2, r.recursive ? T(L"是", L"Yes") : T(L"否", L"No"));
-            List().SetItemText(row, 3, dirty ? T(L"待保存", L"Unsaved") : L"…");
+            auto saved = savedResults.find(Key(r));
+            List().SetItemText(row, 3, saved == savedResults.end() ? T(L"待保存并应用", L"Unsaved")
+                                                                  : saved->second.c_str());
         }
         for (auto i : selected)
             if (i >= 0 && i < List().GetItemCount())
@@ -989,12 +999,16 @@ struct Manager : Dialog
     }
     void LoadResults()
     {
-        auto patterns = config.rules;
+        // The ledger describes saved rules only, even if a draft matches an existing path.
+        std::vector<std::pair<size_t, Rule>> patterns;
+        for (size_t i = 0; i < config.rules.size(); ++i)
+            if (savedResults.count(Key(config.rules[i])))
+                patterns.emplace_back(i, config.rules[i]);
         loadingGeneration = generation;
-        loadJob.Start([this, patterns] {
+        loadJob.Start([this, patterns = std::move(patterns), count = config.rules.size()] {
             auto ledger = ReadLedger(root, [this] { return loadJob.stop.load(); });
             loadedError.clear();
-            loaded.assign(patterns.size(), L"");
+            loaded.assign(count, L"");
             for (auto &pair : ledger)
                 if (pair.second.state == L"failed")
                 {
@@ -1003,16 +1017,18 @@ struct Manager : Dialog
                     if (slash != Text::npos) loadedError += L"  ·  " + pair.first;
                     break;
                 }
-            for (size_t i = 0; i < patterns.size(); ++i)
+            for (const auto &pattern : patterns)
             {
-                if (!patterns[i].pathError.empty()) { loaded[i] = patterns[i].pathError; continue; }
+                const auto i = pattern.first;
+                const auto &rule = pattern.second;
+                if (!rule.pathError.empty()) { loaded[i] = rule.pathError; continue; }
                 unsigned active = 0, failures = 0;
                 Text why, other;
                 for (const auto &pair : ledger)
                 {
                     if (loadJob.stop)
                         return;
-                    if (!patterns[i].Matches(pair.first))
+                    if (!rule.Matches(pair.first))
                         continue;
                     auto &entry = pair.second;
                     if (entry.state == L"active")
@@ -1031,7 +1047,7 @@ struct Manager : Dialog
                 else if (active)
                     loaded[i] = std::to_wstring(active) + T(L" 项已保护", L" protected");
                 else
-                    loaded[i] = other.empty() ? T(L"尚无匹配", L"No matches") : other;
+                    loaded[i] = other.empty() ? T(L"未匹配到程序", L"No matching programs") : other;
             }
         });
     }
@@ -1086,14 +1102,26 @@ struct Manager : Dialog
         if (!showWait && WaitForSingleObject(show, 0) == WAIT_OBJECT_0)
             ActivateManager();
         FinishInspection();
+        const auto summary = ReadSummary(root);
         if (saveJob.Finished())
         {
             if (saveJob.error.empty())
             {
                 config = saving;
-                hasSavedRules = !config.rules.empty();
+                ++generation; // Discard any results read before this save.
+                std::map<RuleKey, Text> next;
+                for (size_t i = 0; i < config.rules.size(); ++i)
+                {
+                    auto key = Key(config.rules[i]);
+                    auto saved = savedResults.find(key);
+                    auto result = saved == savedResults.end() ? T(L"正在应用…", L"Applying…") : saved->second.c_str();
+                    next.emplace(std::move(key), result);
+                    List().SetItemText((int)i, 3, result);
+                }
+                savedResults.swap(next);
                 dirty = false;
-                revision = ~0ULL;
+                // Wait for the worker to publish results for the newly saved rules.
+                revision = summary.revision;
                 worker.Refresh();
             }
             else
@@ -1106,12 +1134,15 @@ struct Manager : Dialog
             {
                 firstError = loadedError;
                 for (size_t i = 0; i < loaded.size(); ++i)
+                {
+                    if (loaded[i].empty()) continue;
+                    savedResults[Key(config.rules[i])] = loaded[i];
                     List().SetItemText((int)i, 3, loaded[i].c_str());
+                }
             }
             else if (!loadJob.error.empty())
                 firstError = loadJob.error;
         }
-        const auto summary = ReadSummary(root);
         auto rev = summary.revision;
         auto checking = summary.checking || worker.Applying();
         if (!loadJob.Active() && rev != revision && !checking)
@@ -1166,7 +1197,7 @@ struct Manager : Dialog
     {
         if (!config.watch)
             SetInline(monitorState, T(L"文件监视未开启", L"File monitoring is off"), CStatusLabel::TONE_NEUTRAL);
-        else if (!hasSavedRules)
+        else if (savedResults.empty())
             SetInline(monitorState, T(L"文件监视等待添加规则", L"File monitoring awaits rules"), CStatusLabel::TONE_NEUTRAL);
         else if (WaitForSingleObject(profile, 0) != WAIT_OBJECT_0)
             SetInline(monitorState, T(L"文件监视等待代理启动", L"File monitoring awaits proxy startup"), CStatusLabel::TONE_INFO);
