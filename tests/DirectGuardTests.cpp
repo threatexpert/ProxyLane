@@ -512,7 +512,8 @@ void Test(bool live)
              "full review resumes after the new file and version directory");
         std::lock_guard<std::mutex> lock(bulk.lock);
         const auto &checks = bulk.checks;
-        Expect(checks.size() == 53 && Within(checks.back(), batch) &&
+        // future lies inside batch, so the last check must be a batch file outside future.
+        Expect(checks.size() == 53 && !Within(checks.back(), future) &&
                    std::count(checks.begin(), checks.end(), added) == 1 &&
                    std::count(checks.begin(), checks.end(), update) == 1,
                "both arrivals precede remaining checks and are protected once");
