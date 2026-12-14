@@ -515,6 +515,7 @@
     <ClInclude Include="AppContainerPipeAccess.h" />
     <ClInclude Include="HookWinsock.h" />
     <ClInclude Include="ShellLaunchHooks.h" />
+    <ClInclude Include="ShellLaunchDiagnostics.h" />
     <ClInclude Include="InjectDll.h" />
     <ClInclude Include="HookDispatch.h" />
     <ClInclude Include="DetourHooks.h" />

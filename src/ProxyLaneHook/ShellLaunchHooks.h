@@ -10,7 +10,8 @@ namespace ShellLaunchHooks
     typedef HRESULT (*BuildCommand)(LPCWSTR file, LPCWSTR args, LPCWSTR directory,
         LPCWSTR verb, int show, std::wstring& helper, std::wstring& command);
     // Lifecycle follows the existing Hook's quiescent install/remove contract.
-    typedef void (*ReportFailure)(LPCWSTR file, HRESULT error);
+    // BuildCommand reports its own failures. This callback covers local validation.
+    typedef void (*ReportFailure)(LPCWSTR file, HRESULT error, LPCWSTR stage, LPCWSTR directory);
     bool Initialize(BuildCommand build, ReportFailure report);
     void AppendBindings(std::vector<DetourHookBinding>& bindings);
     bool RestoreInterfaces();

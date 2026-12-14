@@ -142,10 +142,16 @@ namespace
     };
     HRESULT Build(BSTR file, VARIANT args, VARIANT directory, VARIANT verb, VARIANT show, std::wstring& helper, std::wstring& command) {
         Value a, d, v, s;
-        if (!buildCommand || !file || !a.Copy(args) || !d.Copy(directory) || !v.Copy(verb) || !s.Copy(show) || !a.String() || !d.String() || !v.String()) return E_INVALIDARG;
+        if (!buildCommand || !file || !a.Copy(args) || !d.Copy(directory) || !v.Copy(verb) || !s.Copy(show) || !a.String() || !d.String() || !v.String()) {
+            if (reportFailure) reportFailure(file, E_INVALIDARG, L"ValidateComArguments", NULL);
+            return E_INVALIDARG;
+        }
         int nShow = SW_SHOWNORMAL;
         if (s.value.vt != VT_EMPTY && !(s.value.vt == VT_ERROR && s.value.scode == DISP_E_PARAMNOTFOUND)) {
-            if (FAILED(VariantChangeType(&s.value, &s.value, 0, VT_I4))) return DISP_E_TYPEMISMATCH;
+            if (FAILED(VariantChangeType(&s.value, &s.value, 0, VT_I4))) {
+                if (reportFailure) reportFailure(file, DISP_E_TYPEMISMATCH, L"ValidateComArguments", d.Text());
+                return DISP_E_TYPEMISMATCH;
+            }
             nShow = s.value.lVal;
         }
         return buildCommand(file, a.Text(), d.Text(), v.Text(), nShow, helper, command);
@@ -157,7 +163,7 @@ namespace
         try {
             std::wstring helper, command;
             HRESULT decision = guard.entered ? Build(file, args, directory, verb, show, helper, command) : S_FALSE;
-            if (FAILED(decision)) { if (reportFailure) reportFailure(file, decision); return decision; }
+            if (FAILED(decision)) return decision;
             if (decision == S_OK) {
                 Value replacement, parameters;
                 if (!replacement.Set(helper) || !parameters.Set(command)) return E_OUTOFMEMORY;
@@ -203,7 +209,7 @@ namespace
                     if (!valid || values[0].value.vt != VT_BSTR) return DISP_E_TYPEMISMATCH;
                     HRESULT decision = Build(values[0].value.bstrVal, values[1].value,
                         values[2].value, values[3].value, values[4].value, helper, command);
-                    if (FAILED(decision)) { if (reportFailure) reportFailure(values[0].value.bstrVal, decision); return decision; }
+                    if (FAILED(decision)) return decision;
                     if (decision == S_OK) {
                         Value replacement, parameters;
                         if (!replacement.Set(helper) || !parameters.Set(command)) return E_OUTOFMEMORY;
@@ -287,7 +293,7 @@ namespace
         if (!guard.entered || !object) return S_FALSE;
         HRESULT hr;
         try { hr = Discover(object, iid, source); } catch (...) { hr = E_OUTOFMEMORY; }
-        if (FAILED(hr) && reportFailure) reportFailure(L"Shell COM discovery", hr);
+        if (FAILED(hr) && reportFailure) reportFailure(NULL, hr, L"ComDiscovery", NULL);
         return hr;
     }
     HRESULT WINAPI Create(REFCLSID clsid, IUnknown* outer, DWORD context, REFIID iid, void** output) {
@@ -386,7 +392,7 @@ namespace
                     (info->lpDirectory && *info->lpDirectory && !ShellTarget::ExpandEnvironment(info->lpDirectory, expandedDir))) {
                     const DWORD expandError = GetLastError();
                     const HRESULT hr = HRESULT_FROM_WIN32(expandError ? expandError : ERROR_INVALID_PARAMETER);
-                    if (reportFailure) reportFailure(info->lpFile, hr);
+                    if (reportFailure) reportFailure(info->lpFile, hr, L"ExpandEnvironment", info->lpDirectory);
                     info->hInstApp = reinterpret_cast<HINSTANCE>(SE_ERR_ACCESSDENIED);
                     info->hProcess = NULL;
                     SetLastError(expandError ? expandError : ERROR_INVALID_PARAMETER);
@@ -404,7 +410,7 @@ namespace
             if (hasIdList) {
                 if (!ResolveIdList(static_cast<LPCITEMIDLIST>(info->lpIDList), resolvedTarget, isFolder)) {
                     const HRESULT error = info->lpIDList ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : E_INVALIDARG;
-                    if (reportFailure) reportFailure(effectiveFile, error);
+                    if (reportFailure) reportFailure(effectiveFile, error, L"ResolveIdList", effectiveDir);
                     info->hInstApp = reinterpret_cast<HINSTANCE>(SE_ERR_ACCESSDENIED);
                     info->hProcess = NULL;
                     SetLastError(HRESULT_FACILITY(error) == FACILITY_WIN32 ? HRESULT_CODE(error) : ERROR_INVALID_PARAMETER);
@@ -426,10 +432,11 @@ namespace
             HRESULT decision = buildCommand(targetFile, info->lpParameters, effectiveDir, info->lpVerb, info->nShow, helper, command);
             // Never silently let an unsupported Shell representation launch via
             // Explorer. Ordinary lpFile and non-folder SEE_MASK_IDLIST requests use PL.
-            if (decision == S_OK && hasUnsupportedFlags)
+            if (decision == S_OK && hasUnsupportedFlags) {
                 decision = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                if (reportFailure) reportFailure(targetFile, decision, L"ValidateFlags", effectiveDir);
+            }
             if (FAILED(decision)) {
-                if (reportFailure) reportFailure(targetFile, decision);
                 info->hInstApp = reinterpret_cast<HINSTANCE>(SE_ERR_ACCESSDENIED);
                 info->hProcess = NULL;
                 SetLastError(HRESULT_FACILITY(decision) == FACILITY_WIN32 ? HRESULT_CODE(decision) : ERROR_INVALID_PARAMETER);

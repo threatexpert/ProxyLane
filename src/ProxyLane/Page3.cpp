@@ -11,6 +11,7 @@
 #include "AutomationOptions.h"
 #include "LaunchShortcut.h"
 #include "ShellUrlLaunch.h"
+#include "../ProxyLaneHook/ShellLaunchDiagnostics.h"
 #include "Localization.h"
 #include "..\ProxyLaneHook\token.h"
 #include "..\ProxyLaneHook\ElevatedLaunchProtocol.h"
@@ -3786,8 +3787,9 @@ AppLaunchResult CPage3::LaunchAutomationApplication(const AutomationOptions& opt
 		options.waitExit && options.literalArguments && options.showWindow >= 0);
 	if (result != APP_LAUNCH_SUCCESS && options.waitExit && options.literalArguments) {
 		CString message;
-		message.Format(L"[Shell] Failed \x00b7 %s \x00b7 result=%d \x00b7 no direct fallback",
-			static_cast<LPCWSTR>(options.targetPath), static_cast<int>(result));
+		message.Format(L"[Shell] Failed \x00b7 stage=LaunchAndProxyApp \x00b7 result=%d \x00b7 target=%s \x00b7 cwd=%s \x00b7 no direct fallback",
+			static_cast<int>(result), static_cast<LPCWSTR>(ShellLaunchDiagnostics::Field(options.targetPath)),
+			static_cast<LPCWSTR>(ShellLaunchDiagnostics::Field(options.workingDirectory)));
 		if (g_MainTab) g_MainTab->AddLogText(0, message);
 	}
 	return result;
@@ -4283,6 +4285,18 @@ BOOL CPage3::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, 
     const ShellUrlLaunch::TargetResolution resolved =
         ShellUrlLaunch::ResolveShellTarget(request.file, request.verb, request.parameters);
 
+    // The host owns this diagnostic. Only the numeric decision goes back over PRC.
+    const auto block = [&](HRESULT error, LPCWSTR reason) -> BOOL {
+        response.decision = SHELL_LAUNCH_DECISION_BLOCK;
+        response.errorCode = HRESULT_FACILITY(error) == FACILITY_WIN32 ? HRESULT_CODE(error) : ERROR_INVALID_PARAMETER;
+        const CString caller = ResolveShellLogProcessName(request.callerPid, 0, L"Unknown process");
+        const CString message = ShellLaunchDiagnostics::Blocked(caller, request.callerPid,
+            L"Host.ResolveTarget", error, request.file, request.directory, reason);
+        OutputDebugStringW(message);
+        if (g_GlobalProxy) g_GlobalProxy->GetLogInstance()->LogText(message + L"\r\n");
+        return TRUE;
+    };
+
     if (resolved.disposition == ShellUrlLaunch::TARGET_DIRECT)
     {
         DWORD binaryType = 0;
@@ -4303,11 +4317,7 @@ BOOL CPage3::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, 
     if (resolved.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE)
     {
         if (LaunchShortcut::IsProxyLaneExecutable(resolved.executable))
-        {
-            response.decision = SHELL_LAUNCH_DECISION_BLOCK;
-            response.errorCode = ERROR_INVALID_NAME;
-            return TRUE;
-        }
+            return block(HRESULT_FROM_WIN32(ERROR_INVALID_NAME), L"association points to ProxyLane");
         if (g_GlobalProxy)
         {
             HookNewProcessInfo child = {};
@@ -4346,10 +4356,7 @@ BOOL CPage3::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, 
         return TRUE;
     }
 
-    response.decision = SHELL_LAUNCH_DECISION_BLOCK;
-    response.errorCode = HRESULT_FACILITY(resolved.error) == FACILITY_WIN32
-        ? HRESULT_CODE(resolved.error) : ERROR_INVALID_PARAMETER;
-    return TRUE;
+    return block(resolved.error, resolved.reason);
 }
 
 void CPage3::OnProcessFilterChanged()

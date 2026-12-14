@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "AppLauncher.h"
+#include "AutomationOptions.h"
+#include "../ProxyLaneHook/ShellLaunchDiagnostics.h"
 #include "..\ProxyLaneHook\structinfo.h"
 
 namespace
@@ -67,11 +69,13 @@ namespace
     }
 }
 
-void LogShellHelperFailure(LPCWSTR pipeName, LPCWSTR target, DWORD error)
+void LogShellHelperFailure(const AutomationOptions& options, LPCWSTR stage, DWORD error, LPCWSTR reason)
 {
-    CString message;
-    message.Format(L"[Shell] Failed \x00b7 %s \x00b7 error=%lu \x00b7 no direct fallback", target, error);
-    LogShellHelperMessage(pipeName, message);
+    CString message = L"[Shell] Failed \x00b7 " + ShellLaunchDiagnostics::Details(
+        stage, error, options.targetPath, options.workingDirectory, reason);
+    if (error == ERROR_DIRECTORY || !wcscmp(stage, L"CreateProcess") || !wcscmp(stage, L"ElevateHelper"))
+        message += L" \x00b7 cwd_status=" + ShellLaunchDiagnostics::DirectoryStatus(options.workingDirectory);
+    LogShellHelperMessage(options.shellPipe, message + L" \x00b7 no direct fallback");
 }
 
 void LogShellHelperMessage(LPCWSTR pipeName, LPCWSTR textMessage)

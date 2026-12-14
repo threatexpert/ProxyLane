@@ -671,7 +671,7 @@ public:
 	CString GetPRCPipeName();
 	HRESULT BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR directory, LPCWSTR verb,
 		int show, std::wstring& helper, std::wstring& command);
-	void LogShellLaunchFailure(LPCWSTR file, HRESULT error);
+	void LogShellLaunchFailure(LPCWSTR file, HRESULT error, LPCWSTR stage, LPCWSTR directory);
 	bool IsShellHelper(LPCWSTR application, LPCWSTR command, LPCWSTR directory);
 
 

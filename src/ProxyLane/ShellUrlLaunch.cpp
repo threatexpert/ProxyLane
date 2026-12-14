@@ -554,27 +554,32 @@ namespace ShellUrlLaunch
 			return MakePassthrough(L"shell UI verb");
 
 		DWORD attrs = GetFileAttributesW(target);
-		const DWORD attrError = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+		DWORD attrError = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
 		if (attrs == INVALID_FILE_ATTRIBUTES && AppPaths::IsSafeBareExecutableName(target))
 		{
 			WCHAR searched[MAX_PATH] = {};
-			if (SearchPathW(NULL, target, L".exe", _countof(searched), searched, NULL) > 0)
+			const DWORD length = SearchPathW(NULL, target, L".exe", _countof(searched), searched, NULL);
+			if (length >= _countof(searched))
+				return MakeBlock(HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE), L"target path too long");
+			std::wstring resolvedApp;
+			if (length || AppPaths::Resolve(target, resolvedApp))
 			{
-				target = searched;
+				target = length ? searched : resolvedApp.c_str();
 				attrs = GetFileAttributesW(target);
-			}
-			else
-			{
-				std::wstring resolvedApp;
-				if (AppPaths::Resolve(target, resolvedApp))
-				{
-					target = resolvedApp.c_str();
-					attrs = GetFileAttributesW(target);
-				}
+				if (attrs == INVALID_FILE_ATTRIBUTES) attrError = GetLastError();
 			}
 		}
 		if (attrs == INVALID_FILE_ATTRIBUTES)
-			return MakeBlock(HRESULT_FROM_WIN32(attrError ? attrError : ERROR_FILE_NOT_FOUND), L"target not found");
+		{
+			LPCWSTR reason = L"cannot read target attributes";
+			switch (attrError)
+			{
+			case ERROR_FILE_NOT_FOUND: reason = L"target file not found"; break;
+			case ERROR_PATH_NOT_FOUND: reason = L"target path not found"; break;
+			case ERROR_ACCESS_DENIED: reason = L"access denied reading target attributes"; break;
+			}
+			return MakeBlock(HRESULT_FROM_WIN32(attrError ? attrError : ERROR_GEN_FAILURE), reason);
+		}
 		if (attrs & FILE_ATTRIBUTE_DIRECTORY)
 		{
 			if (callerArgs.IsEmpty() && ShellTarget::IsFolderVerb(verb))

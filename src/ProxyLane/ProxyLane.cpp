@@ -253,7 +253,7 @@ BOOL CProxyLaneApp::InitInstance()
 		{
 			if (LaunchShortcut::IsProxyLaneExecutable(resolution.executable))
 			{
-				LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, ERROR_INVALID_NAME);
+				LogShellHelperFailure(m_automationOptions, L"Helper.ResolveTarget", ERROR_INVALID_NAME, L"association points to ProxyLane");
 				m_automationExitCode = AUTOMATION_EXIT_TARGET_INVALID;
 				return FALSE;
 			}
@@ -270,8 +270,8 @@ BOOL CProxyLaneApp::InitInstance()
 			resolution.disposition == ShellUrlLaunch::TARGET_PASSTHROUGH)
 		{
 			const DWORD error = HRESULT_FACILITY(resolution.error) == FACILITY_WIN32
-				? HRESULT_CODE(resolution.error) : ERROR_NOT_SUPPORTED;
-			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, error);
+				? HRESULT_CODE(resolution.error) : FAILED(resolution.error) ? static_cast<DWORD>(resolution.error) : ERROR_NOT_SUPPORTED;
+			LogShellHelperFailure(m_automationOptions, L"Helper.ResolveTarget", error, resolution.reason);
 			m_automationExitCode = AUTOMATION_EXIT_TARGET_INVALID;
 			return FALSE;
 		}
@@ -286,6 +286,7 @@ BOOL CProxyLaneApp::InitInstance()
 		STARTUPINFO startup = { sizeof(startup) }; PROCESS_INFORMATION process = {};
 		if (m_automationOptions.showWindow >= 0) { startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = static_cast<WORD>(m_automationOptions.showWindow); }
 		BOOL created = FALSE;
+		LPCWSTR createStage = L"CreateProcess";
 		if (!m_automationOptions.elevated || IsUserAnAdmin())
 			created = CreateProcessW(m_automationOptions.targetPath, command.GetBuffer(), NULL, NULL, FALSE, CREATE_SUSPENDED, NULL,
 			m_automationOptions.workingDirectory.IsEmpty() ? NULL : static_cast<LPCWSTR>(m_automationOptions.workingDirectory), &startup, &process);
@@ -295,6 +296,7 @@ BOOL CProxyLaneApp::InitInstance()
 		// A manifest may demand elevation even when Shell used the open verb.
 		// Relaunch this helper through UAC, retaining its PRC and literal arguments.
 		if (!created && createError == ERROR_ELEVATION_REQUIRED && !IsUserAnAdmin()) {
+			createStage = L"ElevateHelper";
 			AutomationOptions elevated = m_automationOptions;
 			elevated.elevated = TRUE;
 			CString parameters = BuildAutomationCommandLine(elevated, NULL);
@@ -318,12 +320,12 @@ BOOL CProxyLaneApp::InitInstance()
 				const DWORD error = waited ? ERROR_SUCCESS : GetLastError();
 				CloseHandle(shell.hProcess);
 				if (waited) SetAutomationTargetExitCode(code);
-				else { LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, error); m_automationExitCode = AUTOMATION_EXIT_COMMAND_FORWARD_FAILED; }
+				else { LogShellHelperFailure(m_automationOptions, L"WaitForElevatedHelper", error); m_automationExitCode = AUTOMATION_EXIT_COMMAND_FORWARD_FAILED; }
 				return FALSE;
 			}
 		}
 		if (!created) {
-			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, createError);
+			LogShellHelperFailure(m_automationOptions, createStage, createError);
 			m_automationExitCode = AUTOMATION_EXIT_CREATE_PROCESS_FAILED; return FALSE;
 		}
 		if (!gp_InjectAndResumeShellChild(&process, m_automationOptions.targetPath, command,
@@ -334,7 +336,7 @@ BOOL CProxyLaneApp::InitInstance()
 			TerminateProcess(process.hProcess, m_automationExitCode);
 			CloseHandle(process.hThread);
 			CloseHandle(process.hProcess);
-			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, error);
+			LogShellHelperFailure(m_automationOptions, error == ERROR_ACCESS_DISABLED_BY_POLICY ? L"ChildPolicy" : L"InjectAndResume", error);
 			return FALSE;
 		}
 		CloseHandle(process.hThread);
@@ -343,7 +345,7 @@ BOOL CProxyLaneApp::InitInstance()
 		const DWORD waitError = waited ? ERROR_SUCCESS : GetLastError();
 		CloseHandle(process.hProcess);
 		if (!waited) {
-			LogShellHelperFailure(m_automationOptions.shellPipe, m_automationOptions.targetPath, waitError);
+			LogShellHelperFailure(m_automationOptions, L"WaitForExit", waitError);
 			m_automationExitCode = AUTOMATION_EXIT_COMMAND_FORWARD_FAILED;
 		} else {
 			CString message;

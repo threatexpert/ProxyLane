@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "ShellUrlLaunch.h"
+#include "../src/ProxyLaneHook/ShellLaunchDiagnostics.h"
 #include "AutomationOptions.h"
 #include <shlwapi.h>
 #include <iostream>
@@ -106,6 +107,27 @@ int wmain()
 		Check(ShellUrlLaunch::ResolveShellTarget(L"https://example.invalid/\n", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "control character in target blocked");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir + L"\\missing.lnk", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "missing lnk blocked");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir + L"\\missing.txt", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "missing txt blocked");
+		const auto missingFile = ShellUrlLaunch::ResolveShellTarget(dir + L"\\missing.exe", L"open", L"");
+		const auto missingPath = ShellUrlLaunch::ResolveShellTarget(dir + L"\\absent\\missing.exe", L"open", L"");
+		Check(missingFile.error == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
+			missingFile.reason == L"target file not found", "missing target file");
+		Check(missingPath.error == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) &&
+			missingPath.reason == L"target path not found", "missing target path");
+		const CString denied = ShellLaunchDiagnostics::Blocked(L"setup.exe", 3504, L"Host.ResolveTarget",
+			E_ACCESSDENIED, L"setup.exe", dir, L"access denied reading target attributes");
+		Check(denied.Find(L"setup.exe (3504)") >= 0 && denied.Find(L"stage=Host.ResolveTarget") >= 0 &&
+			denied.Find(L"error=5 (") >= 0 && denied.Find(L"reason=access denied reading target attributes") >= 0 &&
+			denied.Find(L"cwd=" + dir) >= 0 && denied.Find(L"not found") < 0, "access denied diagnostic");
+		Check(ShellLaunchDiagnostics::DirectoryStatus(dir) == L"directory" &&
+			ShellLaunchDiagnostics::DirectoryStatus(txtFile) == L"not a directory" &&
+			ShellLaunchDiagnostics::DirectoryStatus(NULL) == L"inherited", "working directory states");
+		const CString removed = dir + L"\\removed";
+		Check(CreateDirectoryW(removed, NULL) && RemoveDirectoryW(removed), "remove temporary working directory");
+		Check(ShellLaunchDiagnostics::DirectoryStatus(removed).Find(L"attributes unavailable, 2 (") == 0,
+			"vanished working directory");
+		const CString invalidDir = ShellLaunchDiagnostics::Details(L"CreateProcess", ERROR_DIRECTORY, L"setup.exe\r\n", removed);
+		Check(invalidDir.Find(L"error=267 (") >= 0 && invalidDir.Find(L"cwd=" + removed) >= 0 &&
+			invalidDir.FindOneOf(L"\r\n") < 0, "single-line invalid directory diagnostic");
 		Check(ShellUrlLaunch::ResolveShellTarget(L"shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", L"open", L"").disposition == ShellUrlLaunch::TARGET_DIRECT, "AppsFolder direct");
 		Check(ShellUrlLaunch::ResolveShellTarget(L"shell:Downloads", L"open", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "shell namespace passthrough");
 		Check(ShellUrlLaunch::ResolveShellTarget(L"javascript:alert(1)", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "javascript URI blocked");

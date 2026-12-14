@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "ShellLaunchHooks.h"
+#include "ShellLaunchDiagnostics.h"
 #include "ShellTarget.h"
 #include "BrowserQuicPolicy.h"
 #include "HookWinsock.h"
@@ -2415,17 +2416,21 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	int show, std::wstring& helper, std::wstring& command)
 {
 	if (!m_psi.bHookCreateProcess) return S_FALSE;
-	if (!file || !*file || show < 0 || show > 11) return E_INVALIDARG;
+	const auto fail = [&](LPCWSTR stage, HRESULT hr) {
+		LogShellLaunchFailure(file, hr, stage, directory);
+		return hr;
+	};
+	if (!file || !*file || show < 0 || show > 11) return fail(L"ValidateRequest", E_INVALIDARG);
 	AppLauncherHostInfo host = {};
 	CString pipe;
 	{ CScopedCriticalSection lock(&m_PRCPipeNameLock); host = m_appLauncherHost; pipe = m_szPRCPipeName; }
-	if (host.version != 2 || !host.profile[0] || !host.executable[0]) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+	if (host.version != 2 || !host.profile[0] || !host.executable[0]) return fail(L"GetHost", HRESULT_FROM_WIN32(ERROR_NOT_READY));
 	std::wstring target(file), resolved;
 	if (ShellLaunchHooks::ResolveFile(file, directory, resolved))
 		target.swap(resolved);
 	else
 		target = ShellTarget::StripOneMatchingQuotePair(target);
-	if (target.empty() || ShellTarget::HasControlOrQuote(target)) return E_INVALIDARG;
+	if (target.empty() || ShellTarget::HasControlOrQuote(target)) return fail(L"ValidateTarget", E_INVALIDARG);
 	if (ShellLaunchHooks::IsHelper(target.c_str(), host.executable)) return S_FALSE;
 	const bool standardVerb = !verb || !*verb || !_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"runas");
 	const WCHAR appsFolder[] = L"shell:AppsFolder\\";
@@ -2440,17 +2445,20 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	// which wait for Explorer before signalling the newly activated app.
 	if (AppLauncherProtocol::ParseExplorerLaunch(target.c_str(), originalCommand.c_str(), aumid))
 	{
-		if (!standardVerb) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-		return BuildAppsFolderHelper(host, pipe, aumid, command) ? S_OK : E_FAIL;
+		if (!standardVerb) return fail(L"ValidateVerb", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+		return BuildAppsFolderHelper(host, pipe, aumid, command) ? S_OK : fail(L"BuildAppsFolderHelper", E_FAIL);
 	}
-	if (packaged && !standardVerb) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+	if (packaged && !standardVerb) return fail(L"ValidateVerb", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
 	WCHAR cwd[32768] = {};
 	DWORD length = directory && *directory ? GetFullPathNameW(directory, _countof(cwd), cwd, NULL) : GetCurrentDirectoryW(_countof(cwd), cwd);
-	if (!length || length >= _countof(cwd)) return E_INVALIDARG;
+	if (!length || length >= _countof(cwd)) {
+		const DWORD error = length ? ERROR_INSUFFICIENT_BUFFER : ::GetLastError();
+		return fail(L"ResolveWorkingDirectory", HRESULT_FROM_WIN32(error ? error : ERROR_INVALID_PARAMETER));
+	}
 	HookNewProcessInfo child = {};
 	wcsncpy_s(child.szAppPath, target.c_str(), _TRUNCATE);
 	CPRCPipeClient client;
-	if (!client.Connect(GetPRCPipeName())) return HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
+	if (!client.Connect(GetPRCPipeName())) return fail(L"ConnectHost", HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED));
 
 	bool resolvedByHost = false;
 	const size_t argsLen = args ? wcslen(args) : 0;
@@ -2461,7 +2469,7 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 		verbLen < _countof(((ShellLaunchQueryRequest*)0)->verb))
 	{
 		std::unique_ptr<ShellLaunchQueryRequest> query(new (std::nothrow) ShellLaunchQueryRequest());
-		if (!query) return E_OUTOFMEMORY;
+		if (!query) return fail(L"BuildQuery", E_OUTOFMEMORY);
 		query->callerPid = GetCurrentProcessId();
 		query->show = show;
 		wcsncpy_s(query->file, target.c_str(), _TRUNCATE);
@@ -2474,12 +2482,13 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 		{
 			resolvedByHost = true;
 			if (response.decision == SHELL_LAUNCH_DECISION_PASSTHROUGH) return S_FALSE;
+			// The host already logged its resolution failure with the original reason.
 			if (response.decision == SHELL_LAUNCH_DECISION_BLOCK)
 				return HRESULT_FROM_WIN32(response.errorCode ? response.errorCode : ERROR_NOT_SUPPORTED);
 		}
 		else if (supported)
 		{
-			return HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
+			return fail(L"QueryHost", HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED));
 		}
 	}
 	if (!resolvedByHost)
@@ -2490,7 +2499,7 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 		if (GetBinaryTypeW(target.c_str(), &binaryType)) {
 			bool replied = false;
 			if (!client.PRCShouldInjectNewProcess(&child, false, true, &replied))
-				return replied ? S_FALSE : HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
+				return replied ? S_FALSE : fail(L"QueryChildPolicy", HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED));
 		}
 	}
 	// Let the same PL launch entry point handle every target, including links,
@@ -2504,10 +2513,10 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	if (verb && !_wcsicmp(verb, L"runas")) command += L" --elevated";
 	else if (verb && *verb && _wcsicmp(verb, L"open")) command += L" --shell-verb " + ShellLaunchHooks::Quote(verb);
 	if (args && *args) command += L" -- " + std::wstring(args);
-	return command.size() + helper.size() + 4 < 32767 ? S_OK : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+	return command.size() + helper.size() + 4 < 32767 ? S_OK : fail(L"BuildCommand", HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE));
 }
 
-void CHookWinsock::LogShellLaunchFailure(LPCWSTR file, HRESULT error)
+void CHookWinsock::LogShellLaunchFailure(LPCWSTR file, HRESULT error, LPCWSTR stage, LPCWSTR directory)
 {
 	WCHAR processPath[MAX_PATH] = {};
 	const DWORD len = GetModuleFileNameW(NULL, processPath, _countof(processPath));
@@ -2515,9 +2524,7 @@ void CHookWinsock::LogShellLaunchFailure(LPCWSTR file, HRESULT error)
 	LPCWSTR processName = wcsrchr(processPath, L'\\');
 	processName = processName ? processName + 1 : processPath;
 
-	CString message;
-	message.Format(L"[Shell] %s (%lu) \x00b7 Blocked \x00b7 %s \x00b7 error=0x%08lX \x00b7 no direct fallback",
-		processName, GetCurrentProcessId(), file ? file : L"(no file)", error);
+	const CString message = ShellLaunchDiagnostics::Blocked(processName, GetCurrentProcessId(), stage, error, file, directory);
 	OutputDebugStringW(message);
 	CScopedCriticalSection lock(&m_RequestPipeLock);
 	if (EnsureRequestPipe() && !m_RequestPipe.PRCLogtext(message)) m_RequestPipe.Disconnect();
@@ -2994,7 +3001,9 @@ BOOL CHookWinsock::HookWinsock()
 	if (m_psi.bHookCreateProcess && !ShellLaunchHooks::Initialize(
 		[](LPCWSTR file, LPCWSTR args, LPCWSTR directory, LPCWSTR verb, int show, std::wstring& helper, std::wstring& command) {
 			return g_pHookWinsock->BuildShellLaunch(file, args, directory, verb, show, helper, command);
-		}, [](LPCWSTR file, HRESULT error) { g_pHookWinsock->LogShellLaunchFailure(file, error); }))
+		}, [](LPCWSTR file, HRESULT error, LPCWSTR stage, LPCWSTR directory) {
+			g_pHookWinsock->LogShellLaunchFailure(file, error, stage, directory);
+		}))
 		return SetHookFailure(::GetLastError(), "initialize-shell-hooks", "shell32.dll", "ShellExecuteExW");
 	int i;
 	for (i = 0; i < HOOKMODULE_COUNT; i++)

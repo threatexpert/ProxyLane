@@ -38,9 +38,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", type=Path, default=Path("bin"))
     parser.add_argument("--production", action="store_true", help="Inject caller with product Hook; no probe detours")
+    parser.add_argument("--diagnostics-only", action="store_true", help="Run only the Shell failure log regression")
     parser.add_argument("--shortcuts-only", action="store_true", help="Run shortcut launch regression only (requires pywin32)")
     parser.add_argument("--benchmark-only", action="store_true", help="Measure COM discovery cost without launching targets through Shell")
     args = parser.parse_args()
+    if args.diagnostics_only:
+        args.production = True
     os.environ['PL_SHELL_ARGS'] = 'must remain literal in the target command line'
     # Only detach this disposable controller, before starting threads or children.
     kernel = ctypes.WinDLL("kernel32")
@@ -134,6 +137,31 @@ Transport=PLAIN
                 pipes = ['\\\\.\\pipe\\' + name for name in candidates]
                 pipes = [pipe for pipe in pipes if struct.unpack('<IIQ', transact(pipe, 1, 4)[-1048:-1032])[1] == owner.pid]
                 assert len(pipes) == 1, pipes
+                if not args.shortcuts_only:
+                    from AppLauncherE2ETests import launcher_log
+                    missing = root / 'missing-shell-target.exe'
+                    output = run_probe([str(probes[64]), '--api', 'shell', '--wait-exit', '--target', str(missing)],
+                                       'missing-target', True)
+                    assert output.returncode == 1 and 'hProcessPID=0' in output.stdout, output.stdout
+                    logs = launcher_log(owner, ('target=' + str(missing),))
+                    lines = [line for line in logs.splitlines() if 'target=' + str(missing) in line]
+                    assert len(lines) == 1 and all(part in lines[0] for part in (
+                        'Blocked', 'stage=Host.ResolveTarget', 'error=2 (', 'reason=target file not found', 'cwd=')), logs
+                    for bits, invalid, status in ((32, root / 'vanished-cwd', 'attributes unavailable'),
+                                                  (64, initial, 'not a directory')):
+                        helper = root / ('ProxyLane.exe' if bits == 32 else 'ProxyLane64.exe')
+                        report = root / ('invalid-cwd-%d.txt' % bits)
+                        result = subprocess.run([helper, '--auto', '--profile', 'ShellLaunch', '--wait-exit',
+                            '--literal-arguments', '--shell-pipe', pipes[0], '--show-window', '0', '--run', probes[bits],
+                            '--working-directory', invalid, '--', '--record', report], cwd=root, timeout=30)
+                        assert result.returncode == 6 and not report.exists(), result.returncode
+                        logs = launcher_log(owner, ('cwd_status=' + status,))
+                        lines = [line for line in logs.splitlines() if 'cwd=' + str(invalid) in line]
+                        assert len(lines) == 1 and all(part in lines[0] for part in (
+                            'stage=CreateProcess', 'error=267 (', 'target=' + str(probes[bits]), 'cwd_status=' + status)), logs
+                    print('PASS: host and helper report failure once, including invalid working directory', flush=True)
+                    if args.diagnostics_only:
+                        return
                 for bits in (32, 64):
                     output = subprocess.run([str(probes[bits]), '--audit-active',
                         str(root / ('ProxyLaneHook%d.dll' % bits)), pipes[0]],
