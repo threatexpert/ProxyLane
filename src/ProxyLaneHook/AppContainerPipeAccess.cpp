@@ -24,10 +24,11 @@ namespace
 	{
 		if (!sid || !IsValidSid(sid)) return FALSE;
 		const SID_IDENTIFIER_AUTHORITY appAuthority = { { 0, 0, 0, 0, 0, 15 } };
-		// S-1-15-2-<seven package hash components>; excludes Everyone,
-		// capabilities and the broad ALL APPLICATION PACKAGES SID.
+		// The XP SDK lacks the AppContainer RID constants. A base package SID
+		// has eight sub-authorities. A restricted child adds four to that SID.
+		const BYTE count = *GetSidSubAuthorityCount(sid);
 		return memcmp(GetSidIdentifierAuthority(sid), &appAuthority,
-			sizeof(appAuthority)) == 0 && *GetSidSubAuthorityCount(sid) == 8 &&
+			sizeof(appAuthority)) == 0 && (count == 8 || count == 12) &&
 			*GetSidSubAuthority(sid, 0) == 2;
 	}
 

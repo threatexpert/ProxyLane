@@ -309,12 +309,29 @@ int main()
 		HANDLE second = CreatePipe(access, name, attributes);
 		TestSid packageA(L"S-1-15-2-1-2-3-4-5-6-7");
 		TestSid packageB(L"S-1-15-2-8-9-10-11-12-13-14");
+		TestSid restrictedChild(L"S-1-15-2-1-2-3-4-5-6-7-8-9-10-11");
+		TestSid wrongLength(L"S-1-15-2-1-2-3-4-5-6-7-8");
+		TestSid capability(L"S-1-15-3-1-2-3-4-5-6-7-8-9-10-11");
+		TestSid wrongAuthority(L"S-1-5-2-1-2-3-4-5-6-7-8-9-10-11");
 		TestSid allPackages(L"S-1-15-2-1"), everyone(L"S-1-1-0");
 		Check(!access.AuthorizePackageSid(allPackages.sid), "reject all-package grant");
 		Check(!access.AuthorizePackageSid(everyone.sid), "reject Everyone grant");
 		Check(!access.AuthorizePackageSid(NULL), "reject null SID");
+		Check(!access.AuthorizePackageSid(wrongLength.sid) && GetLastError() == ERROR_INVALID_SID,
+			"reject unexpected AppContainer SID length");
+		Check(!access.AuthorizePackageSid(capability.sid) && GetLastError() == ERROR_INVALID_SID,
+			"reject capability SID even with 12 sub-authorities");
+		Check(!access.AuthorizePackageSid(wrongAuthority.sid) && GetLastError() == ERROR_INVALID_SID,
+			"reject SID outside the application package authority");
 		Check(ReadGrant(first, packageA.sid) == 0, "no unrequested package grant");
 		Check(access.AuthorizeProcess(GetCurrentProcess()) != FALSE, "ordinary process unchanged");
+		Check(access.AuthorizePackageSid(restrictedChild.sid) != FALSE, "authorize restricted child AppContainer");
+		DWORD childGrantCount = 0;
+		Check(ReadGrant(first, restrictedChild.sid, &childGrantCount) == PROXYLANE_PIPE_CLIENT_ACCESS &&
+			childGrantCount == 1, "restricted child receives only client access");
+		Check(ReadGrant(second, restrictedChild.sid) == PROXYLANE_PIPE_CLIENT_ACCESS,
+			"restricted child grant applies to all live instances");
+		Check(ReadGrant(first, packageA.sid) == 0, "grant to restricted child must not authorize its parent");
 		Check(access.AuthorizePackageSid(packageA.sid) != FALSE, "authorize package A");
 		Check(ReadGrant(first, packageA.sid) == PROXYLANE_PIPE_CLIENT_ACCESS, "live pipe A grant");
 		Check(ReadGrant(second, packageA.sid) == PROXYLANE_PIPE_CLIENT_ACCESS, "all live instances grant");
@@ -354,6 +371,8 @@ int main()
 		HANDLE restarted = CreatePipe(access, name, attributes);
 		Check(ReadGrant(restarted, packageA.sid) == PROXYLANE_PIPE_CLIENT_ACCESS, "restart retains A");
 		Check(ReadGrant(restarted, packageB.sid) == PROXYLANE_PIPE_CLIENT_ACCESS, "restart retains B");
+		Check(ReadGrant(restarted, restrictedChild.sid) == PROXYLANE_PIPE_CLIENT_ACCESS,
+			"restart retains restricted child grant");
 		access.CloseServerPipe(restarted);
 		container.Finish();
 		std::cout << "AppContainer pipe access tests passed" << std::endl;
