@@ -9,6 +9,7 @@
 #include "BrowserLaunchWatch.h"
 #include "LaunchPanel.h"
 #include "AsyncSnapshot.h"
+#include "StoreLaunchLog.h"
 #include "AutomationProcessWait.h"
 #include <list>
 #include <map>
@@ -21,6 +22,7 @@ struct AutomationOptions;
 #define WM_WINDOW_FINDER_COMPLETE (WM_APP + 203)
 #define WM_PROCESS_LIST_REQUEST (WM_APP + 205)
 #define WM_SHELL_HELPER_CHILD (WM_APP + 206)
+#define WM_STORE_LAUNCH_EVENT (WM_APP + 207)
 
 #define WM_WINDOW_FINDER_CANCEL   (WM_APP + 204)
 
@@ -209,6 +211,11 @@ private:
 	ULONGLONG m_launchedProcessTime;
 	DWORD m_launchSelectionTick;
 	IProxyProcessRegistry* m_processRegistry;
+	StoreLaunchLog m_storeLaunchLog;
+	std::set<std::pair<DWORD, ULONGLONG> > m_storeLaunchAttempted;
+	bool m_processingStoreEvents = false;
+	void ProcessStoreEvents();
+	void ProxyStoreLaunchTargets(const std::vector<StoreLaunchTarget>& targets);
 	std::vector<BrowserLaunchWatch::Observation> m_browserLaunches;
 	std::vector<BrowserLaunchWatch::Observation> m_browserNotifications;
 	BOOL m_browserNotificationActive = FALSE;
@@ -294,6 +301,7 @@ public:
 	BOOL ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, ShellLaunchQueryResponse& response) override;
 	void OnShellHelperChild(const HookNewProcessInfo& child) override;
 	afx_msg LRESULT OnShellHelperChildMessage(WPARAM, LPARAM);
+	afx_msg LRESULT OnStoreLaunchEvent(WPARAM, LPARAM);
 	AppLaunchResult LaunchInteractiveApplication(const InstalledApplications::Application& app,
 		AppLaunchElevationMode elevationMode = APP_LAUNCH_ELEVATION_AUTO,
 		const RecentApplications::Entry* saved = NULL);

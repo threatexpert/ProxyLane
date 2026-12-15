@@ -405,6 +405,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClCompile Include="ProxyController.cpp" />
     <ClCompile Include="ProxyProfileStore.cpp" />
     <ClCompile Include="PackagedAppSupport.cpp" />
+    <ClCompile Include="StoreLaunchLog.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="InstalledApplications.cpp" />
     <ClCompile Include="ApplicationPicker.cpp" />
     <ClCompile Include="ApplicationCatalogCache.cpp" />
@@ -483,6 +484,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClInclude Include="SshKeyStore.h" />
     <ClInclude Include="SshAuthControls.h" />
     <ClInclude Include="PackagedAppSupport.h" />
+    <ClInclude Include="StoreLaunchLog.h" />
+    <ClInclude Include="StoreLaunchHistory.h" />
     <ClInclude Include="InstalledApplications.h" />
     <ClInclude Include="ApplicationPicker.h" />
     <ClInclude Include="ApplicationCatalogCache.h" />

@@ -112,6 +112,7 @@
     <ClCompile Include="ProxyProfileStore.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="StoreLaunchLog.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="PackagedAppSupport.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -243,6 +244,8 @@
     <ClInclude Include="ProxyProfileStore.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="StoreLaunchLog.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="StoreLaunchHistory.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="PackagedAppSupport.h">
       <Filter>头文件</Filter>
     </ClInclude>

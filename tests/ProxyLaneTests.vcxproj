@@ -51,6 +51,7 @@
     <ClCompile Include="AsyncSnapshotTests.cpp" />
     <ClCompile Include="ProcessRegistryTests.cpp" />
     <ClCompile Include="BrowserLaunchWatchTests.cpp" />
+    <ClCompile Include="StoreLaunchHistoryTests.cpp" />
     <ClCompile Include="UdpBlockLogLimiterTests.cpp" />
     <ClCompile Include="UdpBlockLogProbe.cpp" />
     <ClCompile Include="ExitProcessCleanupTests.cpp" />

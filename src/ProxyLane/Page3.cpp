@@ -16,6 +16,7 @@
 #include "..\ProxyLaneHook\token.h"
 #include "..\ProxyLaneHook\ElevatedLaunchProtocol.h"
 #include "PackagedAppSupport.h"
+#include "StoreLaunchHistory.h"
 #include "ApplicationPicker.h"
 #include "ProcessActions.h"
 #include "ProcessImagePath.h"
@@ -779,6 +780,7 @@ BOOL CPage3::OnInitDialog()
 	if (m_launchPanel.Create(this, IDC_LAUNCH_PANEL))
 		m_launchPanel.SetWindowPos(&wndBottom, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 	SetTimer(TIMER_LAUNCH_PANEL, 500, NULL);
+	m_storeLaunchLog.SetNotifyWindow(GetSafeHwnd(), WM_STORE_LAUNCH_EVENT);
 	RefreshLaunchPanel();
  m_processSearch.Create(WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, CRect(), this, 0x2410);
  m_processSearch.SetFont(&m_uiFont);
@@ -1166,6 +1168,7 @@ BEGIN_MESSAGE_MAP(CPage3, CModernDialog)
 	ON_WM_DESTROY()
 	ON_MESSAGE(WM_PROCESS_LIST_REQUEST, &CPage3::OnProcessListRequest)
 	ON_MESSAGE(WM_SHELL_HELPER_CHILD, &CPage3::OnShellHelperChildMessage)
+	ON_MESSAGE(WM_STORE_LAUNCH_EVENT, &CPage3::OnStoreLaunchEvent)
 	ON_MESSAGE(ProcessListAccessibility::ChangedMessage, &CPage3::OnProcessAccessibilityChanged)
 	ON_MESSAGE(ProcessListAccessibility::RequestMessage, &CPage3::OnProcessAccessibilityRequest)
 	ON_WM_SIZE()
@@ -2613,6 +2616,9 @@ void CPage3::OnShowWindow(BOOL show, UINT status)
 
 void CPage3::OnDestroy()
 {
+	m_storeLaunchLog.ClearNotifyWindow();
+	m_storeLaunchLog.Stop();
+	m_storeLaunchAttempted.clear();
 	{
 		CSingleLock lock(&m_shellChildLock, TRUE);
 		m_shellChildStopped = true;
@@ -3556,6 +3562,122 @@ void CPage3::ProxySelection(const std::vector<SelectedProcessTarget>& targets, i
 		failedCount > 0 ? MB_ICONWARNING : MB_ICONINFORMATION);
 }
 
+static bool StoreLaunchTargetAlive(DWORD pid, ULONGLONG creationTime)
+{
+	HANDLE process = OpenProcess(SYNCHRONIZE | 0x1000 /* QUERY_LIMITED_INFORMATION */, FALSE, pid);
+	if (!process) return false;
+	FILETIME created, exited, kernel, user;
+	const bool matches = GetProcessTimes(process, &created, &exited, &kernel, &user) &&
+		(((ULONGLONG)created.dwHighDateTime << 32) | created.dwLowDateTime) == creationTime;
+	const bool alive = matches && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+	CloseHandle(process);
+	return alive;
+}
+
+// Store observations are processed on the UI thread after the worker posts
+// WM_STORE_LAUNCH_EVENT, so hooking stays serialized with proxy start/stop and
+// shares the same PRC lifetime as manual launches.
+void CPage3::ProxyStoreLaunchTargets(const std::vector<StoreLaunchTarget>& targets)
+{
+	IProxyReceptionCentre* prc = g_GlobalProxy ? g_GlobalProxy->GetPRCInstance() : NULL;
+	if (!prc) return;
+	char pipeName[MAX_PATH] = "\0";
+	if (!prc->GetPRCPipeName(pipeName, MAX_PATH)) return;
+
+	ProxySettingsInfo settings = {};
+	CPage1* page1 = g_MainTab ? g_MainTab->GetPage1() : NULL;
+	const bool childProxyEnabled = page1 && page1->GetProxySettings(&settings) &&
+		settings.bHookCreateProcess != FALSE;
+	const DWORD currentPid = GetCurrentProcessId();
+
+	for (size_t index = 0; index < targets.size(); ++index)
+	{
+		const StoreLaunchTarget& target = targets[index];
+		if (!target.pid || !target.creationTime || target.pid == currentPid) continue;
+		if (!m_storeLaunchAttempted.insert(std::make_pair(target.pid, target.creationTime)).second) continue;
+
+		HookProcessIdentityInfo identity = {};
+		if (m_processRegistry && m_processRegistry->Get(target.pid, target.creationTime, &identity))
+		{
+			if (identity.hookState == PROCESS_HOOK_STATE_SUCCEEDED)
+			{
+				CString line;
+				line.Format(L"[Store] %s (%lu) \u00b7 %s already hooked\r\n",
+					target.name.c_str(), target.pid, target.child ? L"child" : L"new process");
+				if (g_MainTab) g_MainTab->AddLogText(0, line);
+			}
+			continue;
+		}
+
+		if (target.child)
+		{
+			if (!childProxyEnabled) continue;
+			HookNewProcessInfo child = {};
+			child.dwProcessId = target.pid;
+			child.processCreateTime = target.creationTime;
+			const std::wstring image = !target.path.empty() ? target.path : target.name;
+			wcsncpy_s(child.szAppPath, _countof(child.szAppPath), image.c_str(), _TRUNCATE);
+			if (!ShouldProxyChildProcess(&child)) continue;
+		}
+
+		const BOOL hooked = HookProcess(target.pid, pipeName, target.creationTime);
+		const DWORD error = hooked ? ERROR_SUCCESS : GetLastError();
+		CString line;
+		if (hooked)
+		{
+			line.Format(L"[Store] %s (%lu) \u00b7 %s hooked\r\n",
+				target.name.c_str(), target.pid, target.child ? L"child" : L"new process");
+		}
+		else if (error == ERROR_NOT_FOUND || !StoreLaunchTargetAlive(target.pid, target.creationTime))
+		{
+			line.Format(L"[Store] %s (%lu) \u00b7 %s exited before hook\r\n",
+				target.name.c_str(), target.pid, target.child ? L"child" : L"new process");
+		}
+		else
+		{
+			line.Format(L"[Store] %s (%lu) \u00b7 %s hook failed \u00b7 error=%lu\r\n",
+				target.name.c_str(), target.pid, target.child ? L"child" : L"new process", error);
+		}
+		if (g_MainTab) g_MainTab->AddLogText(0, line);
+	}
+}
+
+void CPage3::ProcessStoreEvents()
+{
+	if (m_processingStoreEvents) return;
+	m_processingStoreEvents = true;
+	struct Reset { bool& flag; ~Reset() { flag = false; } } reset{m_processingStoreEvents};
+
+	const DWORD start = GetTickCount();
+	std::vector<StoreLaunchTarget> item;
+	StoreLaunchTarget next;
+	bool more = false;
+	size_t completed = 0;
+	while (m_storeLaunchLog.TakeNext(next, more))
+	{
+		item.clear();
+		item.push_back(std::move(next));
+		ProxyStoreLaunchTargets(item);
+		if (!more || !GetSafeHwnd()) return;
+		if (!StoreLaunchHistory::SliceHasRoom(++completed, GetTickCount() - start))
+		{
+			// Resume in a later UI message. Input and paint may still be pending.
+			PostMessage(WM_STORE_LAUNCH_EVENT);
+			return;
+		}
+	}
+}
+
+LRESULT CPage3::OnStoreLaunchEvent(WPARAM, LPARAM)
+{
+	std::vector<std::wstring> lines;
+	m_storeLaunchLog.Drain(lines);
+	if (g_MainTab)
+		for (const auto& line : lines) g_MainTab->AddLogText(0, line.c_str());
+	ProcessStoreEvents();
+	return 0;
+}
+
 void CPage3::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_PROCESS_FILTER)
@@ -3577,6 +3699,12 @@ void CPage3::OnTimer(UINT_PTR nIDEvent)
 	{
 	case TIMER_PROCESS_REGISTRY:
 		if (m_processRegistry) m_processRegistry->PruneExited();
+		if (!m_storeLaunchAttempted.empty())
+		{
+			ProxyProcessIdentity::Snapshot snapshot;
+			if (ProxyProcessIdentity::QuerySnapshot(snapshot))
+				StoreLaunchHistory::PruneExited(m_storeLaunchAttempted, snapshot);
+		}
 		break;
 	case TIMER_PSLIST:
 		{
@@ -4189,6 +4317,12 @@ AppLaunchResult CPage3::LaunchPackagedAppById(LPCTSTR aumid, const CString& argu
 		return APP_LAUNCH_PACKAGED_INJECTION_FAILED;
 	}
 
+	// The PRC Shell activation path has its own caller. Observe only direct PL launches.
+	if (!outcome && !m_storeLaunchLog.Observe(aumid, processId, creationTime) && g_MainTab) {
+		CString message;
+		message.Format(L"[Store] PID %lu \x00b7 observation unavailable\r\n", processId);
+		g_MainTab->AddLogText(0, message);
+	}
 	return APP_LAUNCH_SUCCESS;
 }
 
