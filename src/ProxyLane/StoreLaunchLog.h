@@ -11,6 +11,7 @@ struct StoreLaunchTarget
 {
 	DWORD pid = 0;
 	ULONGLONG creationTime = 0;
+	DWORD observedTick = 0;
 	bool child = false;
 	std::wstring name;
 	std::wstring path;
@@ -28,7 +29,9 @@ public:
 	void SetNotifyWindow(HWND window, UINT message);
 	void ClearNotifyWindow();
 	void Drain(std::vector<std::wstring>& lines);
-	bool TakeNext(StoreLaunchTarget& target, bool& more);
+	// Keep a young target at the front until it is old enough for attachment.
+	// retryMs is nonzero only when the UI should wake up to process that target.
+	bool TakeNext(StoreLaunchTarget& target, bool& more, DWORD& retryMs);
 	void Stop();
 private:
 	struct Worker;

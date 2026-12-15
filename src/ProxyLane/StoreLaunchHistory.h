@@ -8,6 +8,25 @@ namespace StoreLaunchHistory
 	using ProxyProcessIdentity::Process;
 	using ProxyProcessIdentity::Snapshot;
 	const DWORD StableMs = 5000, WindowMs = 20000, BudgetMs = 600000;
+	const DWORD ScanIntervalMs = 500, MinimumProcessAgeMs = 500;
+
+	inline DWORD HookDelayMs(ULONGLONG created, ULONGLONG now, DWORD observedForMs)
+	{
+		if (observedForMs >= MinimumProcessAgeMs) return 0;
+		const ULONGLONG ticksPerMs = 10000ULL;
+		const ULONGLONG age = now >= created ? now - created : 0;
+		DWORD ms = MinimumProcessAgeMs - observedForMs;
+		// The observer saw this lifetime alive. Its monotonic observation age
+		// also bounds the delay if the system clock moves backward.
+		if (created)
+		{
+			const ULONGLONG required = MinimumProcessAgeMs * ticksPerMs;
+			if (age >= required) return 0;
+			const DWORD remaining = static_cast<DWORD>((required - age + ticksPerMs - 1) / ticksPerMs);
+			if (remaining < ms) ms = remaining;
+		}
+		return ms;
+	}
 
 	// Only a complete snapshot can prove that a particular lifetime is gone.
 	inline void PruneExited(std::set<std::pair<DWORD, ULONGLONG>>& history, const Snapshot& snap)

@@ -6,6 +6,13 @@
 int StoreLaunchHistoryTestsMain()
 {
 	using namespace StoreLaunchHistory;
+	const ULONGLONG created = 10000000;
+	CHECK_STORE(HookDelayMs(created, created, 0) == 500);
+	CHECK_STORE(HookDelayMs(created, created + 4999999, 0) == 1);
+	CHECK_STORE(HookDelayMs(created, created + 5000000, 0) == 0);
+	CHECK_STORE(HookDelayMs(created, created + 5010000, 0) == 0);
+	CHECK_STORE(HookDelayMs(created, created - 1, 12) == 488);
+	CHECK_STORE(HookDelayMs(created, created - 1, 500) == 0);
 	// A failed scan or unknown creation time must not discard live records.
 	std::set<std::pair<DWORD, ULONGLONG>> attempts = {
 		{10, 100}, {20, 200}, {30, 300}, {40, 400}

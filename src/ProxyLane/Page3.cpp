@@ -2616,6 +2616,7 @@ void CPage3::OnShowWindow(BOOL show, UINT status)
 
 void CPage3::OnDestroy()
 {
+	KillTimer(TIMER_STORE_LAUNCH);
 	m_storeLaunchLog.ClearNotifyWindow();
 	m_storeLaunchLog.Stop();
 	m_storeLaunchAttempted.clear();
@@ -3645,6 +3646,7 @@ void CPage3::ProxyStoreLaunchTargets(const std::vector<StoreLaunchTarget>& targe
 void CPage3::ProcessStoreEvents()
 {
 	if (m_processingStoreEvents) return;
+	KillTimer(TIMER_STORE_LAUNCH);
 	m_processingStoreEvents = true;
 	struct Reset { bool& flag; ~Reset() { flag = false; } } reset{m_processingStoreEvents};
 
@@ -3652,8 +3654,9 @@ void CPage3::ProcessStoreEvents()
 	std::vector<StoreLaunchTarget> item;
 	StoreLaunchTarget next;
 	bool more = false;
+	DWORD retryMs = 0;
 	size_t completed = 0;
-	while (m_storeLaunchLog.TakeNext(next, more))
+	while (m_storeLaunchLog.TakeNext(next, more, retryMs))
 	{
 		item.clear();
 		item.push_back(std::move(next));
@@ -3665,6 +3668,10 @@ void CPage3::ProcessStoreEvents()
 			PostMessage(WM_STORE_LAUNCH_EVENT);
 			return;
 		}
+	}
+	if (retryMs && GetSafeHwnd() && !SetTimer(TIMER_STORE_LAUNCH, retryMs, NULL))
+	{
+		if (g_MainTab) g_MainTab->AddLogText(0, L"[Store] Could not schedule the pending hook.\r\n");
 	}
 }
 
@@ -3680,6 +3687,11 @@ LRESULT CPage3::OnStoreLaunchEvent(WPARAM, LPARAM)
 
 void CPage3::OnTimer(UINT_PTR nIDEvent)
 {
+	if (nIDEvent == TIMER_STORE_LAUNCH)
+	{
+		ProcessStoreEvents();
+		return;
+	}
 	if (nIDEvent == TIMER_PROCESS_FILTER)
 	{
 		if (m_btnWindowFinder.IsTracking() || m_pendingFinderTarget || m_terminating) return;

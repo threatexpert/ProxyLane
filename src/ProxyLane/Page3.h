@@ -120,6 +120,7 @@ class CPage3 : public CModernDialog
 #define TIMER_LAUNCH_PANEL 0x104
 #define TIMER_PROCESS_RESULT 0x105
 #define TIMER_PROCESS_FILTER 0x106
+#define TIMER_STORE_LAUNCH 0x107
 
 public:
 	CPage3(CWnd* pParent = NULL);   // 标准构造函数

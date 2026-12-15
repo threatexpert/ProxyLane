@@ -148,6 +148,7 @@ struct StoreLaunchLog::Worker
 	}
 	void Emit(StoreLaunchTarget target)
 	{
+		target.observedTick = GetTickCount();
 		{
 			std::lock_guard<std::mutex> guard(lock);
 			if (targets.size() < 1024) targets.push_back(std::move(target));
@@ -286,10 +287,8 @@ struct StoreLaunchLog::Worker
 				}
 				if (w.main.wait) handles[count++] = w.main.wait.get();
 				DWORD wait = INFINITE;
-				// The 20s update window scans quickly; the short-lived
-				// launcher handoff window keeps the slower cadence.
 				if (!w.main.wait || burst)
-					wait = w.history.duration == WindowMs ? 100 : 500;
+					wait = ScanIntervalMs;
 				else if (w.restarted && w.restartChecks < 2) {
 					const DWORD elapsed = now - w.sample;
 					wait = elapsed >= 5000 ? 500 : 5000 - elapsed;
@@ -359,13 +358,19 @@ void StoreLaunchLog::Drain(std::vector<std::wstring>& lines)
 	lines.swap(worker->output);
 }
 
-bool StoreLaunchLog::TakeNext(StoreLaunchTarget& target, bool& more)
+bool StoreLaunchLog::TakeNext(StoreLaunchTarget& target, bool& more, DWORD& retryMs)
 {
 	more = false;
+	retryMs = 0;
 	if (!worker) return false;
 	std::lock_guard<std::mutex> guard(worker->lock);
 	if (worker->targets.empty()) return false;
-	target = std::move(worker->targets.front());
+	auto& next = worker->targets.front();
+	FILETIME now;
+	GetSystemTimeAsFileTime(&now);
+	retryMs = HookDelayMs(next.creationTime, Time(now), GetTickCount() - next.observedTick);
+	if (retryMs) return false;
+	target = std::move(next);
 	worker->targets.pop_front();
 	more = !worker->targets.empty();
 	return true;
