@@ -167,6 +167,7 @@ private:
 	CString m_filterText;
 	bool m_filterHooked = false;
 	afx_msg void OnProcessFilterChanged();
+	bool ReadProcessFilter();
 	void BeginFilteredUpdate(bool filterChanged);
 	void PollProcessList();
 	void ApplyProcessBatch(bool filterChanged = false);
@@ -176,6 +177,13 @@ private:
 	afx_msg LRESULT OnProcessAccessibilityChanged(WPARAM force, LPARAM);
 	afx_msg LRESULT OnProcessAccessibilityRequest(WPARAM, LPARAM);
 	CString ProcessDisplayName(const _myPROCESSINFO& info) const;
+	struct SelectedProcessTarget
+	{
+		DWORD pid;
+		CString name;
+		ULONGLONG creationTime;
+	};
+	void ProxySelection(const std::vector<SelectedProcessTarget>& targets, int unreadableCount);
 	LRESULT FinishWindowFinder(HWND targetWindow, DWORD expectedPid, ULONGLONG expectedTime);
 	afx_msg void OnShowWindow(BOOL show, UINT status);
 	afx_msg void OnDestroy();

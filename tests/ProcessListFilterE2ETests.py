@@ -9,8 +9,103 @@ import time
 import uuid
 
 from ApplicationPreloadE2ETests import page_with
-from ExitWarningE2ETests import USER, wait_for, windows
+import psutil
+
+from ExitWarningE2ETests import CALLBACK, USER, text, wait_for, windows
 from ProcessListE2ETests import Item, allocate, close, open_process, read, release, send, write
+
+
+def check_finder(owner, main, page, search, toggle, count, set_search, set_only_hooked):
+    # The inactive profile stops the action after target resolution. Both
+    # windows belong to this test, and neither should be modified by PL.
+    pythonw = Path(sys.executable).with_name('pythonw.exe')
+    dialog = 'import ctypes; ctypes.windll.user32.MessageBoxW(None, "Test", "Finder target", 0)'
+    fixture = f'''import subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", {dialog!r}])
+try:
+    {dialog}
+finally:
+    child.terminate()
+    child.wait()
+'''
+
+    def visible_dialog(pid, exclude=None):
+        return next((w for w in windows(pid) if w != exclude and USER.IsWindowVisible(w)), None)
+
+    def expect_dialog(title):
+        window = wait_for(lambda: visible_dialog(owner.pid, main), title)
+        assert text(window) == title, (text(window), title)
+        return window
+
+    def dismiss(window, button):
+        control = USER.GetDlgItem(window, button)
+        if button == 1 and not control:  # A single OK button may use IDCANCEL.
+            control = USER.GetDlgItem(window, 2)
+        assert control and USER.PostMessageW(control, 0x00f5, 0, 0)  # BM_CLICK
+        wait_for(lambda: not USER.IsWindow(window), 'message box dismissed')
+
+    def drop(window):
+        send(page, 0x8000 + 201)  # WM_WINDOW_FINDER_BEGIN
+        send(page, 0x8000 + 203, 0, window)  # WM_WINDOW_FINDER_COMPLETE
+
+    parent = subprocess.Popen([str(pythonw), '-c', fixture])
+    parent_window = None
+    try:
+        parent_window = wait_for(lambda: visible_dialog(parent.pid), 'parent window')
+        child, = psutil.Process(parent.pid).children()
+        child_window = wait_for(lambda: visible_dialog(child.pid), 'child window')
+
+        # Drop immediately, before the checkbox's 150 ms debounce expires.
+        set_only_hooked(True)
+        drop(child_window)
+        dismiss(expect_dialog('Profile inactive'), 1)
+        assert send(toggle, 0x00f0) and count() == 0
+
+        set_only_hooked(False)
+        wait_for(lambda: count() > 1, 'full list restored')
+        query = uuid.uuid4().hex
+        set_search(query)
+        wait_for(lambda: count() == 0, 'search-only view')
+        drop(parent_window)
+        prompt = expect_dialog('Running Child Processes Found')
+        labels = []
+
+        @CALLBACK
+        def collect(window, _):
+            labels.append(text(window))
+            return True
+
+        USER.EnumChildWindows(prompt, collect, 0)
+        assert any(f'(PID {child.pid})' in label for label in labels), labels
+        dismiss(prompt, 6)  # Yes, include hidden children.
+        dismiss(expect_dialog('Profile inactive'), 1)
+        assert text(search) == query and count() == 0
+
+        set_search(f'{parent.pid} pythonw.exe')
+        wait_for(lambda: count() == 1, 'visible parent only')
+        drop(parent_window)
+        dismiss(expect_dialog('Running Child Processes Found'), 2)  # Cancel
+        wait_for(lambda: USER.IsWindowEnabled(main), 'cancelled without another prompt')
+        assert count() == 1
+        drop(parent_window)
+        dismiss(expect_dialog('Running Child Processes Found'), 7)  # No, parent only.
+        dismiss(expect_dialog('Profile inactive'), 1)
+        assert count() == 1
+
+        drop(parent_window)
+        prompt = expect_dialog('Running Child Processes Found')
+        USER.PostMessageW(parent_window, 0x10, 0, 0)
+        parent.wait(timeout=10)
+        parent_window = None
+        dismiss(prompt, 6)
+        dismiss(expect_dialog('Target Process Unavailable'), 1)
+        print('PASS: finder with immediate toggle, hidden targets, Yes/No/Cancel and closed window', flush=True)
+    finally:
+        if parent_window and USER.IsWindow(parent_window):
+            USER.PostMessageW(parent_window, 0x10, 0, 0)
+        elif parent.poll() is None:
+            parent.terminate()
+        parent.wait(timeout=10)
 
 
 def run():
@@ -20,7 +115,7 @@ def run():
     binary = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('bin/ProxyLane64.exe')
     shutil.copy2(binary, directory / 'ProxyLane64.exe')
     for name in ('ProxyLaneHook64.dll', 'ProxyLaneHook32.dll'):
-        shutil.copy2(Path('bin') / name, directory / name)
+        shutil.copy2(binary.parent / name, directory / name)
     (directory / 'portable.flag').touch()
     (directory / 'ProxyLane.ini').write_text(
         '[options]\nlanguage=en-US\nlastselected=FilterTest\n[proxy_FilterTest]\n'
@@ -134,6 +229,7 @@ def run():
         assert pid_at(top()) == anchor, (anchor, pid_at(top()))
 
         print('PASS: top/bottom hook-only toggle, search, scroll anchor, selection and empty results', flush=True)
+        check_finder(owner, main, page, search, toggle, count, set_search, set_only_hooked)
         USER.PostMessageW(main, 0x10, 0, 0)
         owner.wait(timeout=10)
     finally:

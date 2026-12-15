@@ -590,7 +590,7 @@ BOOL HookProcess(DWORD pid, LPCSTR pipeName, ULONGLONG expectedCreationTime = 0)
 
 	do 
 	{
-		// Browser warning actions refer to the displayed lifetime, never a new
+		// UI actions refer to the selected lifetime, never a new
 		// process that has since acquired its PID. Hold this handle through injection.
 		if (expectedCreationTime && (ProcessActions::CreationTime(hRemoteProcess) != expectedCreationTime ||
 			WaitForSingleObject(hRemoteProcess, 0) != WAIT_TIMEOUT))
@@ -1633,10 +1633,7 @@ void CPage3::OnBnClickedProcessToggle()
 void CPage3::SetProcessesExpanded(BOOL expanded)
 {
 	m_processesExpanded = expanded;
-	if (expanded && m_processSearch.GetSafeHwnd()) {
-		m_processSearch.GetWindowText(m_filterText); m_filterText.Trim(); m_filterText.MakeLower();
-		m_filterHooked = m_onlyHooked.GetCheck() == BST_CHECKED;
-	}
+	if (expanded) ReadProcessFilter();
 	// Prepare geometry and rows while hidden. Showing the template rectangle
 	// first briefly covers the recent-app tiles on the first expansion.
 	const BOOL freezeRedraw = IsWindowVisible();
@@ -2442,6 +2439,8 @@ void CPage3::RestoreProcessPageSubtitle()
 LRESULT CPage3::OnWindowFinderBegin(WPARAM, LPARAM)
 {
 	CancelProcessRefresh();
+	// The drag may start before the filter debounce timer fired.
+	ReadProcessFilter();
 	KillTimer(TIMER_PSLIST);
 	ClearWindowFinderHighlight();
 	if (m_windowFinderToolTip.GetSafeHwnd())
@@ -2498,7 +2497,7 @@ LRESULT CPage3::FinishWindowFinder(HWND targetWindow, DWORD expectedPid, ULONGLO
 
 	const auto identity = m_processSortData.find(processId);
 	if (processId != expectedPid || identity == m_processSortData.end() ||
-		identity->second.startTimeValue != expectedTime || !SelectProcessByPid(processId))
+		!identity->second.hasStartTime || identity->second.startTimeValue != expectedTime)
 	{
 		MessageBox(
 			Localization::Get(_T("page3.target_exited")),
@@ -2507,23 +2506,23 @@ LRESULT CPage3::FinishWindowFinder(HWND targetWindow, DWORD expectedPid, ULONGLO
 		return 0;
 	}
 
+	// The list is a filtered view. Freeze the exact window owner and descendants
+	// before the modal prompt, which can pump another list refresh.
+	std::vector<SelectedProcessTarget> targets;
+	targets.push_back({processId, CString(identity->second.proname), expectedTime});
+	SelectProcessByPid(processId); // Highlight only if visible.
 	std::vector<DWORD> descendantProcessIds;
 	CollectDescendantProcessIds(processId, descendantProcessIds);
 	if (!descendantProcessIds.empty())
 	{
-		CString targetName = Localization::Get(_T("page3.unknown_process"));
-		std::map<DWORD, _myPROCESSINFO>::const_iterator targetProcess =
-			m_processSortData.find(processId);
-		if (targetProcess != m_processSortData.end() &&
-			targetProcess->second.proname[0])
-		{
-			targetName = targetProcess->second.proname;
+		for (DWORD pid : descendantProcessIds) {
+			const auto& row = m_processSortData.at(pid);
+			targets.push_back({pid, CString(row.proname), row.startTimeValue});
 		}
-
 		CString confirmationText;
 		confirmationText = Localization::Format(
 			_T("page3.children_header"),
-			(LPCTSTR)targetName,
+			(LPCTSTR)targets.front().name,
 			processId,
 			static_cast<unsigned int>(descendantProcessIds.size()));
 		const size_t maxDisplayedChildren = 5;
@@ -2531,21 +2530,13 @@ LRESULT CPage3::FinishWindowFinder(HWND targetWindow, DWORD expectedPid, ULONGLO
 			index < descendantProcessIds.size() && index < maxDisplayedChildren;
 			++index)
 		{
-			DWORD childProcessId = descendantProcessIds[index];
-			CString childName = Localization::Get(_T("page3.unknown_process"));
-			std::map<DWORD, _myPROCESSINFO>::const_iterator childProcess =
-				m_processSortData.find(childProcessId);
-			if (childProcess != m_processSortData.end() &&
-				childProcess->second.proname[0])
-			{
-				childName = childProcess->second.proname;
-			}
+			const auto& child = targets[index + 1];
 			CString childLine;
 			childLine = Localization::Format(
 				_T("page3.child_line"),
 				static_cast<unsigned int>(index + 1),
-				(LPCTSTR)childName,
-				childProcessId);
+				(LPCTSTR)child.name,
+				child.pid);
 			confirmationText += childLine;
 		}
 		if (descendantProcessIds.size() > maxDisplayedChildren)
@@ -2563,21 +2554,21 @@ LRESULT CPage3::FinishWindowFinder(HWND targetWindow, DWORD expectedPid, ULONGLO
 			confirmationText,
 			Localization::Get(_T("page3.children_title")),
 			MB_YESNOCANCEL | MB_ICONQUESTION);
-		if (confirmation == IDCANCEL)
+		if (confirmation != IDYES && confirmation != IDNO)
 			return 0;
-		if (confirmation == IDYES)
+		if (!ResolveWindowFinderTarget(targetWindow, processId, highlightWindow) || processId != expectedPid)
 		{
-			std::vector<DWORD> processesToProxy;
-			processesToProxy.push_back(processId);
-			processesToProxy.insert(
-				processesToProxy.end(),
-				descendantProcessIds.begin(),
-				descendantProcessIds.end());
-			SelectProcessesByPid(processesToProxy);
+			MessageBox(Localization::Get(L"page3.target_exited"), Localization::Get(L"page3.target_unavailable"), MB_ICONWARNING);
+			return 0;
+		}
+		if (confirmation == IDNO) targets.resize(1);
+		else if (!m_applyingProcesses) {
+			descendantProcessIds.push_back(processId);
+			SelectProcessesByPid(descendantProcessIds);
 		}
 	}
 
-	OnBnClickedInjectdll();
+	ProxySelection(targets, 0);
 	return 0;
 }
 
@@ -3441,11 +3432,6 @@ void CPage3::OnBnClickedInjectdll()
 	}
 
 	// 先保存全部选中目标，防止处理期间列表刷新导致行号和选择状态变化。
-	struct SelectedProcessTarget
-	{
-		DWORD pid;
-		CString name;
-	};
 	std::vector<SelectedProcessTarget> targets;
 	int unreadableCount = 0;
 	POSITION pos = m_ListCtrl.GetFirstSelectedItemPosition();
@@ -3463,16 +3449,22 @@ void CPage3::OnBnClickedInjectdll()
 			continue;
 		}
 
-		SelectedProcessTarget target;
+		SelectedProcessTarget target = {};
 		target.pid = static_cast<DWORD>(listItem.lParam);
 		target.name = m_ListCtrl.GetItemText(item, 1);
 		std::map<DWORD, _myPROCESSINFO>::const_iterator process =
 			m_processSortData.find(target.pid);
-		if (process != m_processSortData.end())
+		if (process != m_processSortData.end()) {
 			target.name = process->second.proname;
+			target.creationTime = process->second.startTimeValue;
+		}
 		targets.push_back(target);
 	}
+	ProxySelection(targets, unreadableCount);
+}
 
+void CPage3::ProxySelection(const std::vector<SelectedProcessTarget>& targets, int unreadableCount)
+{
 	if (targets.empty())
 	{
 		MessageBox(Localization::Get(_T("page3.read_failed")),
@@ -3509,7 +3501,7 @@ void CPage3::OnBnClickedInjectdll()
 			continue;
 		}
 
-		if (HookProcess(target.pid, szPipeName))
+		if (target.creationTime && HookProcess(target.pid, szPipeName, target.creationTime))
 		{
 			++successCount;
 		}
@@ -3568,19 +3560,9 @@ void CPage3::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_PROCESS_FILTER)
 	{
-		if (m_btnWindowFinder.IsTracking() || m_terminating) return;
+		if (m_btnWindowFinder.IsTracking() || m_pendingFinderTarget || m_terminating) return;
 		KillTimer(TIMER_PROCESS_FILTER);
-		CString text;
-		m_processSearch.GetWindowText(text);
-		text.Trim();
-		text.MakeLower();
-		const bool hooked = m_onlyHooked.GetCheck() == BST_CHECKED;
-		if (text != m_filterText || hooked != m_filterHooked)
-		{
-			m_filterText = text;
-			m_filterHooked = hooked;
-			BeginFilteredUpdate(true);
-		}
+		if (ReadProcessFilter()) BeginFilteredUpdate(true);
 		return;
 	}
 	if (nIDEvent == TIMER_PROCESS_RESULT) { PollProcessList(); return; }
@@ -4363,6 +4345,20 @@ void CPage3::OnProcessFilterChanged()
 {
 	if (!m_processesExpanded || !m_onlyHooked.GetSafeHwnd()) return;
 	SetTimer(TIMER_PROCESS_FILTER, 150, NULL);
+}
+
+bool CPage3::ReadProcessFilter()
+{
+	if (!m_processSearch.GetSafeHwnd() || !m_onlyHooked.GetSafeHwnd()) return false;
+	CString text;
+	m_processSearch.GetWindowText(text);
+	text.Trim();
+	text.MakeLower();
+	const bool hooked = m_onlyHooked.GetCheck() == BST_CHECKED;
+	if (text == m_filterText && hooked == m_filterHooked) return false;
+	m_filterText = text;
+	m_filterHooked = hooked;
+	return true;
 }
 
 void CPage3::BeginFilteredUpdate(bool filterChanged)
