@@ -561,6 +561,7 @@ void Test(bool live)
     File(Join(nestedStage, L"helper.exe"));
     auto removed = Join(watched, L"removed.exe"), added = Join(watched, L"added.exe");
     auto trigger = Join(watched, L"trigger.exe");
+    auto duringRecovery = Join(watched, L"during-recovery.exe");
     File(removed);
     Config burstConfig;
     burstConfig.watch = true;
@@ -568,11 +569,25 @@ void Test(bool live)
     Commit(overflow, burstConfig);
     State burst;
     CHandle entered(CreateEventW(nullptr, TRUE, FALSE, nullptr)), proceed(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    if (!entered || !proceed) Win(GetLastError());
+    CHandle recoveryEntered(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    CHandle recoveryProceed(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!entered || !proceed || !recoveryEntered || !recoveryProceed) Win(GetLastError());
+    std::atomic<bool> trackRecovery{false}, arrivalPrioritized{false};
+    unsigned recoveryChecks = 0;
     burst.beforeEnsure = [&](const Text &path) {
-        if (!Equal(path, trigger)) return;
-        SetEvent(entered);
-        if (WaitForSingleObject(proceed, 10000) != WAIT_OBJECT_0) Win(ERROR_TIMEOUT);
+        if (Equal(path, trigger))
+        {
+            SetEvent(entered);
+            if (WaitForSingleObject(proceed, 10000) != WAIT_OBJECT_0) Win(ERROR_TIMEOUT);
+        }
+        if (!trackRecovery || !Within(path, nestedReady)) return;
+        if (++recoveryChecks == 1)
+        {
+            SetEvent(recoveryEntered);
+            if (WaitForSingleObject(recoveryProceed, 10000) != WAIT_OBJECT_0) Win(ERROR_TIMEOUT);
+        }
+        else if (recoveryChecks == 2)
+            arrivalPrioritized = burst.Has(duringRecovery);
     };
     {
         Worker w(overflow, profile, [&] { return std::unique_ptr<Policy>(new Fake(burst)); });
@@ -604,13 +619,19 @@ void Test(bool live)
             File(Join(watched, Text(80, L'x') + std::to_wstring(i) + L".tmp"));
         if (!DeleteFileW(removed.c_str())) Win(GetLastError());
         File(added);
+        trackRecovery = true;
         SetEvent(proceed);
         Expect(!applyingDuringNotification, "live notifications do not report a full apply in progress");
+        Expect(WaitForSingleObject(recoveryEntered, 10000) == WAIT_OBJECT_0, "overflow recovery reached an existing nested executable");
+        // The scan already enumerated the watch root before reaching the nested executables.
+        File(duringRecovery);
+        SetEvent(recoveryProceed);
         Wait([&] {
             auto rows = ReadLedger(overflow);
             auto entry = rows.find(removed);
             return burst.Has(added) && entry != rows.end() && entry->second.state == L"missing" && w.Monitoring();
         }, "overflow recovery discovers arrivals and records removals");
+        Expect(arrivalPrioritized, "overflow recovery protects a new executable between existing rule checks");
         Expect(burst.inspections == 1, "overflow recovery does not restart the full firewall review");
         File(Join(watched, L"later.exe"));
         Wait([&] { return burst.Has(Join(watched, L"later.exe")); }, "watcher still handles subsequent arrivals");

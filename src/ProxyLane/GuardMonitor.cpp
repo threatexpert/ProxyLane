@@ -345,14 +345,14 @@ struct Worker::Impl
             Changes(pending, &scanned);
     }
     // Only the full scan can reuse its snapshot. Notifications always check live rules.
-    Visitor Visit(Paths &seen, bool requireProfile, const Paths *verified = nullptr)
+    Visitor Visit(Paths &seen, bool requireProfile, bool prioritizeArrivals, const Paths *verified = nullptr)
     {
         return Visitor{[this, requireProfile] { return Stopping() || cancelApply || (requireProfile && !Set(profile)); },
-                       [this, &seen, verified](const Text &) {
-                           if (verified) PrioritizeArrivals(seen);
+                       [this, &seen, prioritizeArrivals](const Text &) {
+                           if (prioritizeArrivals) PrioritizeArrivals(seen);
                        },
-                       [this, &seen, verified](const Text &p) {
-                           if (verified) PrioritizeArrivals(seen);
+                       [this, &seen, prioritizeArrivals, verified](const Text &p) {
+                           if (prioritizeArrivals) PrioritizeArrivals(seen);
                            if (seen.insert(p).second)
                                Ensure(p, verified);
                        },
@@ -370,7 +370,7 @@ struct Worker::Impl
     void Full(bool discover, bool cleanup, const Paths &verified)
     {
         Paths seen;
-        auto visitor = Visit(seen, !discover && watching, &verified);
+        auto visitor = Visit(seen, !discover && watching, true, &verified);
         UpdateWatches(visitor);
         if (discover || watching)
             for (auto &r : config.rules)
@@ -408,15 +408,20 @@ struct Worker::Impl
                 }
         }
     }
-    void ReviewUnseen(const Text &path, const Paths &seen, const Visitor &visitor)
+    void ReviewUnseen(const Text &path, const Visitor &visitor, Paths *recovering = nullptr)
     {
         std::vector<Entry> unseen;
         for (const auto &it : ledger)
-            if (Within(it.first, path) && !seen.count(it.first))
+            if (Within(it.first, path) && (!recovering || !recovering->count(it.first)))
                 unseen.push_back(it.second);
         for (const auto &entry : unseen)
         {
             if (visitor.cancelled()) return;
+            if (recovering)
+            {
+                PrioritizeArrivals(*recovering);
+                if (recovering->count(entry.path)) continue;
+            }
             Review(entry, false);
         }
     }
@@ -424,11 +429,13 @@ struct Worker::Impl
     {
         Paths seen, changes;
         changes.swap(queue);
-        auto visitor = Visit(seen, true);
+        // Arrival batches use the regular path, so they cannot recursively drain notifications.
+        auto visitor = Visit(seen, true, recover);
         for (auto &p : changes)
         {
             if (visitor.cancelled())
                 return;
+            if (recover) PrioritizeArrivals(seen);
             if (Within(p, stateFolder)) continue;
             const bool rootChanged = std::any_of(config.rules.begin(), config.rules.end(),
                 [&](const Rule &r) { return Within(r.root, p); });
@@ -441,9 +448,12 @@ struct Worker::Impl
                     visitor.error(p, err);
                     continue;
                 }
-                ReviewUnseen(p, {}, visitor);
+                // A missing subtree needs a fresh ledger review even if another scope covered it.
+                Paths arrivals;
+                ReviewUnseen(p, visitor, recover ? &arrivals : nullptr);
                 if (visitor.cancelled()) return;
-                RetireWatchesWithin(p);
+                if (recover) seen.insert(arrivals.begin(), arrivals.end());
+                else RetireWatchesWithin(p);
                 if (rootChanged)
                     UpdateWatches(visitor);
                 continue;
@@ -464,7 +474,7 @@ struct Worker::Impl
                     else if (Within(p, r.root) && r.Directory(p))
                         Scan(r, stateFolder, visitor, p, !recover);
                 }
-                if (recover) ReviewUnseen(p, seen, visitor);
+                if (recover) ReviewUnseen(p, visitor, &seen);
             }
             else if (std::any_of(config.rules.begin(), config.rules.end(),
                                  [&](const Rule &r) { return r.Matches(p); }) &&
