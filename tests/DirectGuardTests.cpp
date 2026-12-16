@@ -35,6 +35,7 @@ struct State
     Paths verified;
     std::atomic<unsigned> inspections{0};
     Text failAdd, failRemove;
+    std::function<void(const Text &)> beforeEnsure;
     unsigned delay = 0;
     std::vector<Text> checks;
     std::map<Text, Text, Less> groups;
@@ -69,6 +70,7 @@ struct Fake : Policy
     }
     void Ensure(const Text &p, const Text &groups, bool createIfMissing) override
     {
+        if (s.beforeEnsure) s.beforeEnsure(p);
         std::lock_guard<std::mutex> l(s.lock);
         s.checks.push_back(p);
         if (s.delay) Sleep(s.delay);
@@ -548,6 +550,68 @@ void Test(bool live)
         Commit(independent, fresh);
         Wait([&] { return ReadSummary(independent).active == expected + 55 && w.Monitoring(); },
              "explicit save resumes remaining paths beyond the old quota");
+    }
+    auto overflow = Join(dir, L"overflow"), watched = Join(overflow, L"watched");
+    Make(overflow);
+    Make(watched);
+    auto stage = Join(watched, L"staging"), ready = Join(watched, L"ready");
+    auto nestedStage = Join(stage, L"bin"), nestedReady = Join(ready, L"bin");
+    Make(stage);
+    Make(nestedStage);
+    File(Join(nestedStage, L"helper.exe"));
+    auto removed = Join(watched, L"removed.exe"), added = Join(watched, L"added.exe");
+    auto trigger = Join(watched, L"trigger.exe");
+    File(removed);
+    Config burstConfig;
+    burstConfig.watch = true;
+    burstConfig.rules = {Pattern(L"Burst", Join(watched, L"*.exe"), true)};
+    Commit(overflow, burstConfig);
+    State burst;
+    CHandle entered(CreateEventW(nullptr, TRUE, FALSE, nullptr)), proceed(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!entered || !proceed) Win(GetLastError());
+    burst.beforeEnsure = [&](const Text &path) {
+        if (!Equal(path, trigger)) return;
+        SetEvent(entered);
+        if (WaitForSingleObject(proceed, 10000) != WAIT_OBJECT_0) Win(ERROR_TIMEOUT);
+    };
+    {
+        Worker w(overflow, profile, [&] { return std::unique_ptr<Policy>(new Fake(burst)); });
+        Wait([&] { return burst.Has(removed) && burst.Has(Join(nestedStage, L"helper.exe")) && w.Monitoring(); },
+             "burst test watcher is armed");
+        auto plugins = Join(nestedStage, L"plugins");
+        auto plugin = Join(plugins, L"primary.exe"), ignored = Join(plugins, L"readme.txt");
+        Make(plugins);
+        File(plugin);
+        File(ignored);
+        Wait([&] {
+            const auto rows = ReadLedger(overflow);
+            const auto entry = rows.find(plugin);
+            return entry != rows.end() && entry->second.state == L"active" && burst.Group(plugin) == L"Burst";
+        }, "protect an executable created immediately in a new nested directory");
+        const auto laterPlugin = Join(plugins, L"secondary.EXE");
+        File(laterPlugin);
+        Wait([&] { return burst.Has(laterPlugin); }, "detect later executable arrivals in the new nested directory");
+        Expect(!burst.Has(ignored) && burst.inspections == 1,
+               "nested directory notifications respect the file pattern without a full firewall review");
+        Expect(MoveFileW(stage.c_str(), ready.c_str()) != FALSE,
+               "recursive monitoring allows renaming a package with nested directories");
+        Wait([&] { return burst.Has(Join(nestedReady, L"helper.exe")); }, "renamed package is protected");
+        File(trigger);
+        Expect(WaitForSingleObject(entered, 10000) == WAIT_OBJECT_0, "block worker during a live rule check");
+        // Keep the worker outside its alertable wait while this directory overflows its notification buffer.
+        for (unsigned i = 0; i < 550; ++i)
+            File(Join(watched, Text(80, L'x') + std::to_wstring(i) + L".tmp"));
+        if (!DeleteFileW(removed.c_str())) Win(GetLastError());
+        File(added);
+        SetEvent(proceed);
+        Wait([&] {
+            auto rows = ReadLedger(overflow);
+            auto entry = rows.find(removed);
+            return burst.Has(added) && entry != rows.end() && entry->second.state == L"missing" && w.Monitoring();
+        }, "overflow recovery discovers arrivals and records removals");
+        Expect(burst.inspections == 1, "overflow recovery does not restart the full firewall review");
+        File(Join(watched, L"later.exe"));
+        Wait([&] { return burst.Has(Join(watched, L"later.exe")); }, "watcher still handles subsequent arrivals");
     }
     UseOwnerToken(GetCurrentProcess());
     wchar_t local[MAX_PATH];

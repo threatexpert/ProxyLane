@@ -17,9 +17,10 @@ struct Change
 {
     OVERLAPPED overlap{};
     HANDLE directory = INVALID_HANDLE_VALUE;
-    DWORD buffer[2048];
+    DWORD buffer[16384];
     size_t *outstanding = nullptr;
     Text path;
+    bool recursive = false;
     std::function<void(Change *, DWORD, DWORD)> notify;
     static void CALLBACK Done(DWORD error, DWORD bytes, LPOVERLAPPED p)
     {
@@ -34,7 +35,7 @@ struct Change
     {
         overlap = {};
         overlap.hEvent = (HANDLE)this;
-        return ReadDirectoryChangesW(directory, buffer, sizeof(buffer), FALSE,
+        return ReadDirectoryChangesW(directory, buffer, sizeof(buffer), recursive,
                                      FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_FILE_NAME, nullptr, &overlap,
                                      Done) != FALSE;
     }
@@ -59,8 +60,8 @@ struct Worker::Impl
     std::atomic<unsigned> checked{0};
     std::atomic<bool> cancelApply{false};
     struct Pause { Text reason; };
-    bool dirty = false, rebuild = false;
-    Paths pending, removals, desired;
+    bool dirty = false;
+    Paths pending, removals, recoveries;
     std::map<Text, Change *, Less> watches;
     size_t outstanding = 0;
     std::thread thread;
@@ -88,11 +89,12 @@ struct Worker::Impl
         CloseHandle(c->directory);
         c->directory = INVALID_HANDLE_VALUE;
     }
-    void Trim()
+    void Trim(const std::map<Text, bool, Less> &desired)
     {
         for (auto it = watches.begin(); it != watches.end();)
         {
-            if (!desired.count(it->first))
+            auto next = desired.find(it->first);
+            if (next == desired.end() || next->second != it->second->recursive)
             {
                 Retire(it->second);
                 it = watches.erase(it);
@@ -101,15 +103,13 @@ struct Worker::Impl
                 ++it;
         }
     }
-    void Watch(const Text &dir)
+    void Watch(const Text &dir, bool recursive)
     {
-        if (!watching || !Set(profile) || Stopping())
-            return;
-        desired.insert(dir);
         if (watches.count(dir))
             return;
         std::unique_ptr<Change> c(new Change);
         c->path = dir;
+        c->recursive = recursive;
         c->outstanding = &outstanding;
         c->directory =
             CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -118,22 +118,27 @@ struct Worker::Impl
             Win(GetLastError());
         c->notify = [this](Change *c, DWORD err, DWORD bytes) {
             if (err || !bytes)
-                rebuild = true;
-            else
+                recoveries.insert(c->path);
+            else if (!recoveries.count(c->path))
             {
                 DWORD offset = 0;
                 while (offset < bytes)
                 {
                     auto f = reinterpret_cast<const FILE_NOTIFY_INFORMATION *>((BYTE *)c->buffer + offset);
                     const Text path = Join(c->path, Text(f->FileName, f->FileNameLength / sizeof(WCHAR)));
-                    const bool removed = f->Action == FILE_ACTION_REMOVED || f->Action == FILE_ACTION_RENAMED_OLD_NAME;
-                    (removed ? pending : removals).erase(path);
-                    (removed ? removals : pending).insert(path);
-                    if (pending.size() + removals.size() > 8192)
+                    if (!Within(path, stateFolder) && std::any_of(config.rules.begin(), config.rules.end(),
+                            [&](const Rule &r) {
+                                return !r.root.empty() && (Within(r.root, path) ||
+                                    (Within(path, r.root) && (r.Directory(path) || r.Matches(path))));
+                            }))
                     {
-                        pending.clear();
-                        removals.clear();
-                        rebuild = true;
+                        const bool removed = f->Action == FILE_ACTION_REMOVED || f->Action == FILE_ACTION_RENAMED_OLD_NAME;
+                        (removed ? pending : removals).erase(path);
+                        (removed ? removals : pending).insert(path);
+                    }
+                    if (pending.size() + removals.size() >= 8192)
+                    {
+                        recoveries.insert(c->path);
                         break;
                     }
                     if (!f->NextEntryOffset)
@@ -141,11 +146,11 @@ struct Worker::Impl
                     offset += f->NextEntryOffset;
                 }
             }
-            if (c->Arm())
+            if ((!err || err == ERROR_NOTIFY_ENUM_DIR) && c->Arm())
                 ++outstanding;
             else
             {
-                rebuild = true;
+                recoveries.insert(c->path);
                 watches.erase(c->path);
                 CloseHandle(c->directory); // completion already consumed
                 c->directory = INVALID_HANDLE_VALUE;
@@ -160,6 +165,65 @@ struct Worker::Impl
         ++outstanding;
         watches[dir] = c.release();
     }
+    void UpdateWatches(const Visitor &visitor)
+    {
+        if (!watching || !Set(profile) || visitor.cancelled())
+            return;
+        std::map<Text, bool, Less> desired;
+        for (const auto &rule : config.rules)
+        {
+            if (rule.root.empty() || Within(rule.root, stateFolder)) continue;
+            Text dir = rule.root;
+            DWORD attr = GetFileAttributesW(dir.c_str());
+            while (attr == INVALID_FILE_ATTRIBUTES && Absent(GetLastError()))
+            {
+                dir = Parent(dir);
+                if (dir.empty()) break;
+                attr = GetFileAttributesW(dir.c_str());
+            }
+            if (attr == INVALID_FILE_ATTRIBUTES) continue;
+            if ((attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT))
+                desired[dir] |= Equal(dir, rule.root) && (rule.recursive || !rule.Files(dir));
+            const auto parent = Parent(dir);
+            if (!parent.empty()) desired.emplace(parent, false);
+        }
+        // A handle on a child directory can prevent Windows from renaming its parent.
+        // Use the recursive handle at the rule root for every directory it covers.
+        for (auto it = desired.begin(); it != desired.end();)
+        {
+            Text parent = Parent(it->first);
+            while (!parent.empty())
+            {
+                const auto found = desired.find(parent);
+                if (found != desired.end() && found->second) break;
+                parent = Parent(parent);
+            }
+            if (!parent.empty())
+                it = desired.erase(it);
+            else
+                ++it;
+        }
+        Trim(desired);
+        for (const auto &watch : desired)
+        {
+            if (visitor.cancelled()) return;
+            try { Watch(watch.first, watch.second); }
+            catch (const Error &e) { problem = watch.first + L" — " + e.message; }
+        }
+    }
+    void RetireWatchesWithin(const Text &path)
+    {
+        for (auto it = watches.begin(); it != watches.end();)
+        {
+            if (Within(it->first, path))
+            {
+                Retire(it->second);
+                it = watches.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
     void SetMonitoring(bool armed)
     {
         monitoring = armed;
@@ -172,10 +236,10 @@ struct Worker::Impl
     void ClearWatches()
     {
         SetMonitoring(false);
-        desired.clear();
-        Trim();
+        Trim({});
         pending.clear();
         removals.clear();
+        recoveries.clear();
     }
     void Save(const Entry &e)
     {
@@ -283,16 +347,8 @@ struct Worker::Impl
     Visitor Visit(Paths &seen, bool requireProfile, const Paths *verified = nullptr)
     {
         return Visitor{[this, requireProfile] { return Stopping() || cancelApply || (requireProfile && !Set(profile)); },
-                       [this, &seen, verified](const Text &d) {
+                       [this, &seen, verified](const Text &) {
                            if (verified) PrioritizeArrivals(seen);
-                           try
-                           {
-                               Watch(d);
-                           }
-                           catch (const Error &e)
-                           {
-                               problem = d + L" — " + e.message;
-                           }
                        },
                        [this, &seen, verified](const Text &p) {
                            if (verified) PrioritizeArrivals(seen);
@@ -312,9 +368,9 @@ struct Worker::Impl
     }
     void Full(bool discover, bool cleanup, const Paths &verified)
     {
-        desired.clear();
         Paths seen;
         auto visitor = Visit(seen, !discover && watching, &verified);
+        UpdateWatches(visitor);
         if (discover || watching)
             for (auto &r : config.rules)
             {
@@ -323,7 +379,6 @@ struct Worker::Impl
                 Scan(r, stateFolder, visitor);
             }
         PrioritizeArrivals(seen);
-        Trim();
         std::vector<Entry> existing;
         for (auto &it : ledger)
             if (!seen.count(it.first))
@@ -352,7 +407,19 @@ struct Worker::Impl
                 }
         }
     }
-    void Changes(Paths &queue, Paths *scanned = nullptr)
+    void ReviewUnseen(const Text &path, const Paths &seen, const Visitor &visitor)
+    {
+        std::vector<Entry> unseen;
+        for (const auto &it : ledger)
+            if (Within(it.first, path) && !seen.count(it.first))
+                unseen.push_back(it.second);
+        for (const auto &entry : unseen)
+        {
+            if (visitor.cancelled()) return;
+            Review(entry, false);
+        }
+    }
+    void Changes(Paths &queue, Paths *scanned = nullptr, bool recover = false)
     {
         Paths seen, changes;
         changes.swap(queue);
@@ -362,6 +429,8 @@ struct Worker::Impl
             if (visitor.cancelled())
                 return;
             if (Within(p, stateFolder)) continue;
+            const bool rootChanged = std::any_of(config.rules.begin(), config.rules.end(),
+                [&](const Rule &r) { return Within(r.root, p); });
             DWORD a = GetFileAttributesW(p.c_str());
             if (a == INVALID_FILE_ATTRIBUTES)
             {
@@ -371,37 +440,30 @@ struct Worker::Impl
                     visitor.error(p, err);
                     continue;
                 }
-                std::vector<Entry> gone;
-                for (auto &it : ledger)
-                    if (Within(it.first, p))
-                        gone.push_back(it.second);
-                for (auto &e : gone) {
-                    if (visitor.cancelled()) return;
-                    Review(e, false);
-                }
-                for (auto it = watches.begin(); it != watches.end();)
-                {
-                    if (Within(it->first, p))
-                    {
-                        Retire(it->second);
-                        it = watches.erase(it);
-                    }
-                    else
-                        ++it;
-                }
+                ReviewUnseen(p, {}, visitor);
+                if (visitor.cancelled()) return;
+                RetireWatchesWithin(p);
+                if (rootChanged)
+                    UpdateWatches(visitor);
                 continue;
             }
             if (a & FILE_ATTRIBUTE_DIRECTORY)
             {
+                if (rootChanged)
+                {
+                    if (!recover) RetireWatchesWithin(p);
+                    UpdateWatches(visitor);
+                }
                 if (a & FILE_ATTRIBUTE_REPARSE_POINT)
                     continue;
                 for (auto &r : config.rules)
                 {
                     if (Within(r.root, p))
-                        Scan(r, stateFolder, visitor, r.root, true);
+                        Scan(r, stateFolder, visitor, r.root, !recover);
                     else if (Within(p, r.root) && r.Directory(p))
-                        Scan(r, stateFolder, visitor, p, true);
+                        Scan(r, stateFolder, visitor, p, !recover);
                 }
+                if (recover) ReviewUnseen(p, seen, visitor);
             }
             else if (std::any_of(config.rules.begin(), config.rules.end(),
                                  [&](const Rule &r) { return r.Matches(p); }) &&
@@ -515,6 +577,8 @@ struct Worker::Impl
         {
             Changes(pending);
             Changes(removals);
+            // Reconcile lost notifications within the affected watch's scope.
+            Changes(recoveries, nullptr, true);
             CheckCancel();
             if (dirty || !problem.empty())
                 Publish(false);
@@ -523,6 +587,7 @@ struct Worker::Impl
         {
             pending.clear();
             removals.clear();
+            recoveries.clear();
         }
     }
     void Loop()
@@ -559,13 +624,9 @@ struct Worker::Impl
             if (full)
                 last = GetTickCount();
             // A completion consumed during Full() will not wake the next wait.
-            if (rebuild || (watching && (!pending.empty() || !removals.empty())))
-            {
-                full = rebuild;
-                rebuild = false;
-                continue;
-            }
             full = false;
+            if (watching && (!pending.empty() || !removals.empty() || !recoveries.empty()))
+                continue;
             DWORD period = (!problem.empty() || Failed()) ? 60000 : 1800000;
             DWORD elapsed = GetTickCount() - last;
             DWORD timeout = watching ? (elapsed >= period ? 0 : period - elapsed) : INFINITE;
@@ -578,9 +639,7 @@ struct Worker::Impl
                 full = FileStamp(Join(root, configFilename)) != configStamp;
             }
             else
-                full = w != WAIT_IO_COMPLETION || rebuild;
-            full = full || rebuild;
-            rebuild = false;
+                full = w != WAIT_IO_COMPLETION;
         }
     }
     void Run()
