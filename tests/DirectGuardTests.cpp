@@ -34,7 +34,7 @@ struct State
     Paths paths;
     Paths verified;
     std::atomic<unsigned> inspections{0};
-    Text failAdd, failRemove;
+    Text failAdd, failRemove, health;
     std::function<void(const Text &)> beforeEnsure;
     unsigned delay = 0;
     std::vector<Text> checks;
@@ -66,7 +66,7 @@ struct Fake : Policy
     }
     Text Health() override
     {
-        return {};
+        return s.health;
     }
     void Ensure(const Text &p, const Text &groups, bool createIfMissing) override
     {
@@ -598,12 +598,14 @@ void Test(bool live)
         Wait([&] { return burst.Has(Join(nestedReady, L"helper.exe")); }, "renamed package is protected");
         File(trigger);
         Expect(WaitForSingleObject(entered, 10000) == WAIT_OBJECT_0, "block worker during a live rule check");
+        const bool applyingDuringNotification = w.Applying();
         // Keep the worker outside its alertable wait while this directory overflows its notification buffer.
         for (unsigned i = 0; i < 550; ++i)
             File(Join(watched, Text(80, L'x') + std::to_wstring(i) + L".tmp"));
         if (!DeleteFileW(removed.c_str())) Win(GetLastError());
         File(added);
         SetEvent(proceed);
+        Expect(!applyingDuringNotification, "live notifications do not report a full apply in progress");
         Wait([&] {
             auto rows = ReadLedger(overflow);
             auto entry = rows.find(removed);
@@ -613,6 +615,41 @@ void Test(bool live)
         File(Join(watched, L"later.exe"));
         Wait([&] { return burst.Has(Join(watched, L"later.exe")); }, "watcher still handles subsequent arrivals");
     }
+    const auto warningRoot = Join(dir, L"warning-store");
+    Make(warningRoot);
+    Config warningConfig;
+    warningConfig.watch = true;
+    warningConfig.rules = {Pattern(L"", Join(warningRoot, L"*.exe"), true)};
+    Commit(warningRoot, warningConfig);
+    State warning;
+    warning.health = L"Test firewall warning";
+    {
+        Worker w(warningRoot, profile, [&] { return std::unique_ptr<Policy>(new Fake(warning)); });
+        Wait([&] {
+            const auto status = ReadSummary(warningRoot);
+            return status.problem == warning.health && !status.checking;
+        }, "persistent warning is published after the full review");
+        const auto revision = ReadSummary(warningRoot).revision;
+        File(Join(warningRoot, L"unrelated.txt"));
+        Sleep(200);
+        Expect(ReadSummary(warningRoot).revision == revision && !w.Applying() && warning.inspections == 1,
+               "unchanged warnings do not republish on unrelated or self-generated notifications");
+    }
+    const auto changing = Join(dir, L"changing"), vanished = Join(changing, L"backup");
+    const auto survivor = Join(changing, L"survivor.exe");
+    Make(changing);
+    Make(vanished);
+    File(survivor);
+    DWORD scanError = ERROR_SUCCESS;
+    Paths survivors;
+    Scan(Pattern({}, Join(changing, L"*.exe"), true), StateFolder(root),
+         {[] { return false; }, [&](const Text &path) {
+              if (Equal(path, vanished) && !RemoveDirectoryW(path.c_str()))
+                  Win(GetLastError());
+          }, [&](const Text &path) { survivors.insert(path); },
+          [&](const Text &, DWORD error) { scanError = error; }});
+    Expect(!scanError && survivors.count(survivor),
+           "a directory removed just before enumeration does not interrupt protection");
     UseOwnerToken(GetCurrentProcess());
     wchar_t local[MAX_PATH];
     Check(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local));

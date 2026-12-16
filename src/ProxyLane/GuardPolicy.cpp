@@ -467,7 +467,7 @@ void Scan(const Rule &r, const Text &stateFolder, const Visitor &v, const Text &
         if (h == INVALID_HANDLE_VALUE)
         {
             DWORD err = GetLastError();
-            if (err != ERROR_FILE_NOT_FOUND)
+            if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
                 v.error(d, err);
             continue;
         }
@@ -495,7 +495,7 @@ void Scan(const Rule &r, const Text &stateFolder, const Visitor &v, const Text &
                 v.file(p);
         } while (FindNextFileW(h, &f));
         DWORD err = GetLastError();
-        if (err != ERROR_NO_MORE_FILES)
+        if (err != ERROR_NO_MORE_FILES && err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
             v.error(d, err);
     }
 }

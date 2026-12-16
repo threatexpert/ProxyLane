@@ -52,6 +52,7 @@ struct Worker::Impl
     ULONGLONG configStamp = 0;
     Text applied;
     std::atomic<bool> busy{true}, watching{false}, clean{false}, requested{true};
+    std::atomic<bool> applying{true};
     Config config;
     Ledger ledger;
     std::unique_ptr<Policy> firewall;
@@ -515,6 +516,7 @@ struct Worker::Impl
         Summary status = ReadSummary(root);
         auto stamp = FileStamp(Join(root, configFilename));
         if (stamp != configStamp) full = true;
+        applying = full || !firewall;
         if (full || published != status.revision)
         {
             auto rows = ReadLedger(root, [this] { return Stopping() || (!config.version.empty() && cancelApply); });
@@ -580,7 +582,7 @@ struct Worker::Impl
             // Reconcile lost notifications within the affected watch's scope.
             Changes(recoveries, nullptr, true);
             CheckCancel();
-            if (dirty || !problem.empty())
+            if (dirty || problem != status.problem)
                 Publish(false);
         }
         else
@@ -620,26 +622,38 @@ struct Worker::Impl
                 problem = e.message;
                 Publish(false);
             }
+            applying = false;
             busy = false;
             if (full)
                 last = GetTickCount();
-            // A completion consumed during Full() will not wake the next wait.
             full = false;
-            if (watching && (!pending.empty() || !removals.empty() || !recoveries.empty()))
-                continue;
-            DWORD period = (!problem.empty() || Failed()) ? 60000 : 1800000;
-            DWORD elapsed = GetTickCount() - last;
-            DWORD timeout = watching ? (elapsed >= period ? 0 : period - elapsed) : INFINITE;
-            DWORD w = WaitForMultipleObjectsEx(3, waits, FALSE, timeout, TRUE);
-            if (w == WAIT_OBJECT_0)
-                break;
-            if (w == WAIT_OBJECT_0 + 2)
+            const DWORD period = (!problem.empty() || Failed()) ? 60000 : 1800000;
+            // Recursive notifications can wake the worker even when every path was filtered out.
+            while (!watching || (pending.empty() && removals.empty() && recoveries.empty()))
             {
-                if (!FindNextChangeNotification(notified)) Win(GetLastError());
-                full = FileStamp(Join(root, configFilename)) != configStamp;
+                const DWORD elapsed = GetTickCount() - last;
+                if (watching && elapsed >= period)
+                {
+                    full = true;
+                    break;
+                }
+                const DWORD timeout = watching ? period - elapsed : INFINITE;
+                const DWORD w = WaitForMultipleObjectsEx(3, waits, FALSE, timeout, TRUE);
+                if (w == WAIT_OBJECT_0)
+                    return;
+                if (w == WAIT_FAILED)
+                    Win(GetLastError());
+                if (w == WAIT_OBJECT_0 + 2)
+                {
+                    if (!FindNextChangeNotification(notified)) Win(GetLastError());
+                    if (FileStamp(Join(root, configFilename)) == configStamp)
+                        continue;
+                }
+                else if (w == WAIT_IO_COMPLETION)
+                    continue;
+                full = true;
+                break;
             }
-            else
-                full = w != WAIT_IO_COMPLETION;
         }
     }
     void Run()
@@ -666,6 +680,7 @@ struct Worker::Impl
             SleepEx(INFINITE, TRUE);
         firewall.reset();
         watching = false;
+        applying = false;
         busy = false;
         if (SUCCEEDED(hr))
             CoUninitialize();
@@ -689,7 +704,7 @@ void Worker::CancelApply()
 }
 bool Worker::Applying() const
 {
-    return impl->busy;
+    return impl->applying;
 }
 unsigned Worker::Checked() const
 {
