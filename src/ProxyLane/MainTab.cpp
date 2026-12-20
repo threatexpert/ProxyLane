@@ -475,6 +475,8 @@ void CMainTab::SetRunningProfile(LPCTSTR profileName, BOOL running)
 
 	const BOOL wasRunning = m_proxyRunning;
 	m_proxyRunning = running;
+	if (running != wasRunning)
+		m_page3.OnProxyStateChanged(running);
 	if (m_guardSupported && running != wasRunning) {
         DirectGuard::SetRunning(running != FALSE);
         if (running) PostMessage(WM_APP + 184);

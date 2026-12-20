@@ -486,6 +486,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClInclude Include="PackagedAppSupport.h" />
     <ClInclude Include="StoreLaunchLog.h" />
     <ClInclude Include="StoreLaunchHistory.h" />
+    <ClInclude Include="HookedChildWatch.h" />
     <ClInclude Include="InstalledApplications.h" />
     <ClInclude Include="ApplicationPicker.h" />
     <ClInclude Include="ApplicationCatalogCache.h" />

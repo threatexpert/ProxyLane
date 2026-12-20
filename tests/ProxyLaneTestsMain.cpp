@@ -26,6 +26,7 @@ int AsyncSnapshotTestsMain();
 int ProcessRegistryTestsMain();
 int BrowserLaunchWatchTestsMain();
 int StoreLaunchHistoryTestsMain();
+int HookedChildWatchTestsMain();
 int UdpBlockLogLimiterTestsMain();
 int UdpBlockLogProbe(const char* output);
 int ExitProcessCleanupTestsMain();
@@ -90,6 +91,7 @@ int main(int argc, char** argv)
 		return 1;
 	if (BrowserLaunchWatchTestsMain() != 0) return 1;
 	if (StoreLaunchHistoryTestsMain() != 0) return 1;
+	if (HookedChildWatchTestsMain() != 0) return 1;
 	if (UdpBlockLogLimiterTestsMain() != 0)
 		return 1;
 	if (ExitProcessCleanupTestsMain() != 0)

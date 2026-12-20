@@ -10,6 +10,7 @@
 #include "LaunchPanel.h"
 #include "AsyncSnapshot.h"
 #include "StoreLaunchLog.h"
+#include "HookedChildWatch.h"
 #include "AutomationProcessWait.h"
 #include <list>
 #include <map>
@@ -23,6 +24,7 @@ struct AutomationOptions;
 #define WM_PROCESS_LIST_REQUEST (WM_APP + 205)
 #define WM_SHELL_HELPER_CHILD (WM_APP + 206)
 #define WM_STORE_LAUNCH_EVENT (WM_APP + 207)
+#define WM_HOOKED_CHILD_BURST (WM_APP + 208)
 
 #define WM_WINDOW_FINDER_CANCEL   (WM_APP + 204)
 
@@ -121,6 +123,7 @@ class CPage3 : public CModernDialog
 #define TIMER_PROCESS_RESULT 0x105
 #define TIMER_PROCESS_FILTER 0x106
 #define TIMER_STORE_LAUNCH 0x107
+#define TIMER_HOOKED_CHILD_WATCH 0x108
 
 public:
 	CPage3(CWnd* pParent = NULL);   // 标准构造函数
@@ -217,6 +220,15 @@ private:
 	bool m_processingStoreEvents = false;
 	void ProcessStoreEvents();
 	void ProxyStoreLaunchTargets(const std::vector<StoreLaunchTarget>& targets);
+	ULONGLONG m_hookedChildWatchStartTime = 0;
+	DWORD m_childWatchBurstUntil = 0;
+	DWORD m_childWatchIntervalMs = 0;
+	bool m_processingHookedChildren = false;
+	std::set<std::pair<DWORD, ULONGLONG> > m_hookedChildAttempted;
+	std::map<std::pair<DWORD, ULONGLONG>, DWORD> m_hookedChildObserved;
+	HookedChildWatch::ElevationDebounce m_elevatedChildDeclined;
+	void ScheduleHookedChildWatch(DWORD intervalMs);
+	void CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingSnapshot = NULL);
 	std::vector<BrowserLaunchWatch::Observation> m_browserLaunches;
 	std::vector<BrowserLaunchWatch::Observation> m_browserNotifications;
 	BOOL m_browserNotificationActive = FALSE;
@@ -278,6 +290,7 @@ private:
 public:
 
 	void OnPageActivated();
+	void OnProxyStateChanged(BOOL running);
 	int UpdatePslist(BOOL bRefresh);
 	BOOL ProxyProcess(DWORD dwPid);
 	BOOL GetRunningHookedProcesses(std::vector<_myPROCESSINFO>& processes);
@@ -303,6 +316,7 @@ public:
 	void OnShellHelperChild(const HookNewProcessInfo& child) override;
 	afx_msg LRESULT OnShellHelperChildMessage(WPARAM, LPARAM);
 	afx_msg LRESULT OnStoreLaunchEvent(WPARAM, LPARAM);
+	afx_msg LRESULT OnHookedChildBurst(WPARAM, LPARAM);
 	AppLaunchResult LaunchInteractiveApplication(const InstalledApplications::Application& app,
 		AppLaunchElevationMode elevationMode = APP_LAUNCH_ELEVATION_AUTO,
 		const RecentApplications::Entry* saved = NULL);

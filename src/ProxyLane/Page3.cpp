@@ -471,9 +471,15 @@ int GetProcessList(list<_myPROCESSINFO> &ls, LPCTSTR unknownProcess = NULL)
 	return count;
 }
 
-void CPage3::OnHookWsock(LPHookWSockResult)
+void CPage3::OnHookWsock(LPHookWSockResult res)
 {
 	// The pipe server updates the shared registry before notifying observers.
+	if (res && res->err == 0)
+	{
+		HWND pageWnd = GetSafeHwnd();
+		if (pageWnd)
+			::PostMessage(pageWnd, WM_HOOKED_CHILD_BURST, 0, 0);
+	}
 }
 
 BOOL CPage3::GetRunningHookedProcesses(std::vector<_myPROCESSINFO>& processes)
@@ -831,6 +837,8 @@ BOOL CPage3::OnInitDialog()
 	DebugPrivilege(SE_DEBUG_NAME, TRUE);
 
 	SetTimer(TIMER_PSLIST, 2000, NULL);
+	if (g_MainTab && g_MainTab->IsProxyRunning())
+		OnProxyStateChanged(TRUE);
 
 	m_ListCtrl.ThrowUnhandledMessage(TRUE);
 
@@ -1429,6 +1437,7 @@ BEGIN_MESSAGE_MAP(CPage3, CModernDialog)
 	ON_MESSAGE(WM_PROCESS_LIST_REQUEST, &CPage3::OnProcessListRequest)
 	ON_MESSAGE(WM_SHELL_HELPER_CHILD, &CPage3::OnShellHelperChildMessage)
 	ON_MESSAGE(WM_STORE_LAUNCH_EVENT, &CPage3::OnStoreLaunchEvent)
+	ON_MESSAGE(WM_HOOKED_CHILD_BURST, &CPage3::OnHookedChildBurst)
 	ON_MESSAGE(ProcessListAccessibility::ChangedMessage, &CPage3::OnProcessAccessibilityChanged)
 	ON_MESSAGE(ProcessListAccessibility::RequestMessage, &CPage3::OnProcessAccessibilityRequest)
 	ON_WM_SIZE()
@@ -2877,9 +2886,16 @@ void CPage3::OnShowWindow(BOOL show, UINT status)
 void CPage3::OnDestroy()
 {
 	KillTimer(TIMER_STORE_LAUNCH);
+	KillTimer(TIMER_HOOKED_CHILD_WATCH);
 	m_storeLaunchLog.ClearNotifyWindow();
 	m_storeLaunchLog.Stop();
 	m_storeLaunchAttempted.clear();
+	m_hookedChildAttempted.clear();
+	m_hookedChildObserved.clear();
+	m_elevatedChildDeclined.Reset();
+	m_hookedChildWatchStartTime = 0;
+	m_childWatchBurstUntil = 0;
+	m_childWatchIntervalMs = 0;
 	{
 		CSingleLock lock(&m_shellChildLock, TRUE);
 		m_shellChildStopped = true;
@@ -4023,11 +4039,357 @@ LRESULT CPage3::OnStoreLaunchEvent(WPARAM, LPARAM)
 	return 0;
 }
 
+static bool QueryChildImageIfAlive(DWORD pid, ULONGLONG expectedCreationTime, std::wstring& path)
+{
+	path.clear();
+	const DWORD access = SYNCHRONIZE |
+		(IsVistaOrLater() ? 0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */ : PROCESS_QUERY_INFORMATION);
+	HANDLE process = OpenProcess(access, FALSE, pid);
+	if (!process)
+		return true;
+	FILETIME created, exited, kernel, user;
+	const bool matches = GetProcessTimes(process, &created, &exited, &kernel, &user) &&
+		(((ULONGLONG)created.dwHighDateTime << 32) | created.dwLowDateTime) == expectedCreationTime;
+	const bool alive = matches && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+	if (alive)
+	{
+		TCHAR imagePath[MAX_PATH] = { 0 };
+		if (GetProcessFullPath(process, imagePath, _countof(imagePath)) && imagePath[0])
+			path = imagePath;
+	}
+	CloseHandle(process);
+	return alive;
+}
+
+void CPage3::ScheduleHookedChildWatch(DWORD intervalMs)
+{
+	if (!GetSafeHwnd())
+		return;
+	if (!intervalMs)
+	{
+		if (m_childWatchIntervalMs)
+		{
+			KillTimer(TIMER_HOOKED_CHILD_WATCH);
+			m_childWatchIntervalMs = 0;
+		}
+		return;
+	}
+	if (m_childWatchIntervalMs == intervalMs)
+		return;
+	if (SetTimer(TIMER_HOOKED_CHILD_WATCH, intervalMs, NULL))
+		m_childWatchIntervalMs = intervalMs;
+}
+
+void CPage3::OnProxyStateChanged(BOOL running)
+{
+	m_hookedChildAttempted.clear();
+	m_hookedChildObserved.clear();
+	m_elevatedChildDeclined.Reset();
+	m_childWatchBurstUntil = 0;
+	ScheduleHookedChildWatch(0);
+
+	if (running)
+	{
+		FILETIME now = {};
+		GetSystemTimeAsFileTime(&now);
+		const ULONGLONG nowTicks = (static_cast<ULONGLONG>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+		m_hookedChildWatchStartTime = nowTicks > HookedChildWatch::StartupMarginTicks
+			? nowTicks - HookedChildWatch::StartupMarginTicks
+			: 0;
+	}
+	else
+	{
+		m_hookedChildWatchStartTime = 0;
+	}
+}
+
+LRESULT CPage3::OnHookedChildBurst(WPARAM, LPARAM)
+{
+	if (!g_MainTab || !g_MainTab->IsProxyRunning())
+		return 0;
+	DWORD until = GetTickCount() + HookedChildWatch::BurstDurationMs;
+	if (!until)
+		until = 1;
+	m_childWatchBurstUntil = until;
+	ScheduleHookedChildWatch(HookedChildWatch::BurstScanIntervalMs);
+	return 0;
+}
+
+void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingSnapshot)
+{
+	if (m_processingHookedChildren || m_terminating)
+		return;
+	m_processingHookedChildren = true;
+	struct Reset { bool& flag; ~Reset() { flag = false; } } reset{ m_processingHookedChildren };
+
+	const DWORD nowTick = GetTickCount();
+	if (m_childWatchBurstUntil && !HookedChildWatch::IsBurstActive(nowTick, m_childWatchBurstUntil))
+		m_childWatchBurstUntil = 0;
+
+	IProxyReceptionCentre* prc = g_GlobalProxy ? g_GlobalProxy->GetPRCInstance() : NULL;
+	if (!prc || !m_processRegistry)
+	{
+		ScheduleHookedChildWatch(0);
+		return;
+	}
+
+	ProxySettingsInfo settings = {};
+	CPage1* page1 = g_MainTab ? g_MainTab->GetPage1() : NULL;
+	if (!page1 || !page1->GetProxySettings(&settings) || !settings.bHookCreateProcess)
+	{
+		ScheduleHookedChildWatch(0);
+		return;
+	}
+
+	std::vector<HookProcessIdentityInfo> hookedParents;
+	DWORD capacity = 64;
+	for (int attempt = 0; attempt < 4; ++attempt)
+	{
+		hookedParents.resize(capacity);
+		const DWORD required = m_processRegistry->SnapshotHooked(&hookedParents[0], capacity);
+		if (required <= capacity)
+		{
+			hookedParents.resize(required);
+			break;
+		}
+		capacity = required + 32;
+		hookedParents.clear();
+	}
+	if (hookedParents.empty())
+	{
+		ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(nowTick, m_childWatchBurstUntil, 0));
+		return;
+	}
+
+	ProxyProcessIdentity::Snapshot localSnap;
+	const ProxyProcessIdentity::Snapshot* snapPtr = existingSnapshot;
+	if (!snapPtr || !snapPtr->complete)
+	{
+		if (!ProxyProcessIdentity::QuerySnapshot(localSnap) || !localSnap.complete)
+		{
+			ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(nowTick, m_childWatchBurstUntil, 0));
+			return;
+		}
+		snapPtr = &localSnap;
+	}
+	const ProxyProcessIdentity::Snapshot& snap = *snapPtr;
+
+	StoreLaunchHistory::PruneExited(m_hookedChildAttempted, snap);
+	HookedChildWatch::PruneObserved(m_hookedChildObserved, snap);
+
+	DWORD currentSessionId = 0;
+	const DWORD currentPid = GetCurrentProcessId();
+	if (!ProcessIdToSessionId(currentPid, &currentSessionId))
+	{
+		ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(nowTick, m_childWatchBurstUntil, 0));
+		return;
+	}
+
+	const std::vector<HookedChildWatch::Candidate> candidates = HookedChildWatch::FindReparentedChildren(
+		snap,
+		hookedParents,
+		currentSessionId,
+		currentPid,
+		m_hookedChildWatchStartTime,
+		m_hookedChildAttempted);
+
+	FILETIME nowFt = {};
+	GetSystemTimeAsFileTime(&nowFt);
+	const ULONGLONG nowTicks = (static_cast<ULONGLONG>(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime;
+
+	std::vector<HookedChildWatch::Candidate> ready;
+	DWORD minPendingDelayMs = 0;
+	for (size_t i = 0; i < candidates.size(); ++i)
+	{
+		const HookedChildWatch::Candidate& c = candidates[i];
+		const std::pair<DWORD, ULONGLONG> key(c.pid, c.creationTime);
+		auto obs = m_hookedChildObserved.find(key);
+		if (obs == m_hookedChildObserved.end())
+			obs = m_hookedChildObserved.insert(std::make_pair(key, nowTick)).first;
+		const DWORD delayMs = StoreLaunchHistory::HookDelayMs(
+			c.creationTime, nowTicks, nowTick - obs->second);
+		if (delayMs > 0)
+		{
+			if (!minPendingDelayMs || delayMs < minPendingDelayMs)
+				minPendingDelayMs = delayMs;
+			continue;
+		}
+		ready.push_back(c);
+	}
+
+	if (ready.empty())
+	{
+		ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(nowTick, m_childWatchBurstUntil, minPendingDelayMs));
+		return;
+	}
+
+	char pipeName[MAX_PATH] = "\0";
+	if (!prc->GetPRCPipeName(pipeName, MAX_PATH))
+	{
+		ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(nowTick, m_childWatchBurstUntil, minPendingDelayMs));
+		return;
+	}
+
+	struct DeniedChildTarget
+	{
+		HookedChildWatch::Candidate candidate;
+		std::wstring path;
+	};
+	std::vector<DeniedChildTarget> deniedTargets;
+	const BOOL canElevate = IsVistaOrLater() && !ProxyLaneIsCurrentProcessElevated();
+
+	for (size_t i = 0; i < ready.size(); ++i)
+	{
+		const HookedChildWatch::Candidate& target = ready[i];
+		const std::pair<DWORD, ULONGLONG> key(target.pid, target.creationTime);
+		m_hookedChildObserved.erase(key);
+		if (!m_hookedChildAttempted.insert(key).second)
+			continue;
+
+		HookProcessIdentityInfo existing = {};
+		if (m_processRegistry->Get(target.pid, target.creationTime, &existing))
+			continue;
+
+		std::wstring imagePath;
+		if (!QueryChildImageIfAlive(target.pid, target.creationTime, imagePath))
+			continue;
+
+		const std::wstring imageOrName = !imagePath.empty() ? imagePath : target.name;
+		if (HookedChildWatch::IsIgnoredSystemHelper(imageOrName) ||
+			(!imagePath.empty() && LaunchShortcut::IsProxyLaneExecutable(imagePath.c_str())))
+			continue;
+
+		HookNewProcessInfo child = {};
+		child.dwProcessId = target.pid;
+		child.processCreateTime = target.creationTime;
+		wcsncpy_s(child.szAppPath, _countof(child.szAppPath), imageOrName.c_str(), _TRUNCATE);
+		if (!ShouldProxyChildProcess(&child))
+			continue;
+
+		SetLastError(ERROR_SUCCESS);
+		const BOOL hooked = HookProcess(target.pid, pipeName, target.creationTime);
+		const DWORD error = hooked ? ERROR_SUCCESS : GetLastError();
+		if (hooked)
+		{
+			if (g_MainTab)
+			{
+				CString line;
+				line.Format(L"[Child] %s (%lu) \x00b7 auto-attached (parent=%lu)\r\n",
+					target.name.c_str(), target.pid, target.parentPid);
+				g_MainTab->AddLogText(0, line);
+			}
+		}
+		else if (canElevate && error == ERROR_ACCESS_DENIED)
+		{
+			if (m_elevatedChildDeclined.IsDeclined(imagePath, target.name))
+			{
+				if (g_MainTab)
+				{
+					CString line;
+					line.Format(L"[Child] %s (%lu) \x00b7 skipped UAC auto-attach (declined in this session)\r\n",
+						target.name.c_str(), target.pid);
+					g_MainTab->AddLogText(0, line);
+				}
+			}
+			else
+			{
+				DeniedChildTarget denied;
+				denied.candidate = target;
+				denied.path = imagePath;
+				deniedTargets.push_back(std::move(denied));
+			}
+		}
+		else if (error != ERROR_NOT_FOUND && StoreLaunchTargetAlive(target.pid, target.creationTime))
+		{
+			if (g_MainTab)
+			{
+				CString line;
+				line.Format(L"[Child] %s (%lu) \x00b7 auto-attach failed \x00b7 error=%lu (parent=%lu)\r\n",
+					target.name.c_str(), target.pid, error, target.parentPid);
+				g_MainTab->AddLogText(0, line);
+			}
+		}
+	}
+
+	if (!deniedTargets.empty() && g_MainTab && g_MainTab->IsProxyRunning())
+	{
+		for (size_t offset = 0; offset < deniedTargets.size(); offset += PROXYLANE_ELEVATED_ATTACH_MAX_TARGETS)
+		{
+			if (!g_MainTab || !g_MainTab->IsProxyRunning())
+				break;
+			const size_t batchSize = min(
+				static_cast<size_t>(PROXYLANE_ELEVATED_ATTACH_MAX_TARGETS),
+				deniedTargets.size() - offset);
+			std::vector<ProxyLaneElevatedAttachTarget> batch(batchSize);
+			for (size_t i = 0; i < batchSize; ++i)
+			{
+				batch[i].pid = deniedTargets[offset + i].candidate.pid;
+				batch[i].creationTime = deniedTargets[offset + i].candidate.creationTime;
+			}
+
+			std::vector<DWORD> elevatedResults;
+			bool batchCancelled = false;
+			AttachElevatedTargets(GetSafeHwnd(), pipeName, batch, elevatedResults, batchCancelled);
+			if (batchCancelled)
+			{
+				for (size_t remaining = offset; remaining < deniedTargets.size(); ++remaining)
+					m_elevatedChildDeclined.MarkDeclined(deniedTargets[remaining].path, deniedTargets[remaining].candidate.name);
+				if (g_MainTab)
+				{
+					CString line;
+					line.Format(L"[Child] Elevated auto-attach cancelled by UAC (%u process(es)); suppressing further UAC prompts for these images in this session.\r\n",
+						static_cast<unsigned int>(deniedTargets.size() - offset));
+					g_MainTab->AddLogText(0, line);
+				}
+				break;
+			}
+
+			for (size_t i = 0; i < batchSize; ++i)
+			{
+				const DeniedChildTarget& item = deniedTargets[offset + i];
+				const DWORD result = i < elevatedResults.size() ? elevatedResults[i] : ERROR_GEN_FAILURE;
+				if (result == ERROR_SUCCESS)
+				{
+					if (g_MainTab)
+					{
+						CString line;
+						line.Format(L"[Child] %s (%lu) \x00b7 auto-attached via UAC (parent=%lu)\r\n",
+							item.candidate.name.c_str(), item.candidate.pid, item.candidate.parentPid);
+						g_MainTab->AddLogText(0, line);
+					}
+				}
+				else
+				{
+					if (result == ERROR_ACCESS_DENIED)
+						m_elevatedChildDeclined.MarkDeclined(item.path, item.candidate.name);
+					if (g_MainTab)
+					{
+						CString line;
+						line.Format(L"[Child] %s (%lu) \x00b7 elevated auto-attach failed \x00b7 error=%lu (parent=%lu)\r\n",
+							item.candidate.name.c_str(), item.candidate.pid, result, item.candidate.parentPid);
+						g_MainTab->AddLogText(0, line);
+					}
+				}
+			}
+		}
+	}
+
+	if (g_MainTab && g_MainTab->IsProxyRunning())
+		ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(GetTickCount(), m_childWatchBurstUntil, minPendingDelayMs));
+	else
+		ScheduleHookedChildWatch(0);
+}
+
 void CPage3::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_STORE_LAUNCH)
 	{
 		ProcessStoreEvents();
+		return;
+	}
+	if (nIDEvent == TIMER_HOOKED_CHILD_WATCH)
+	{
+		CheckHookedChildren();
 		return;
 	}
 	if (nIDEvent == TIMER_PROCESS_FILTER)
@@ -4049,11 +4411,28 @@ void CPage3::OnTimer(UINT_PTR nIDEvent)
 	{
 	case TIMER_PROCESS_REGISTRY:
 		if (m_processRegistry) m_processRegistry->PruneExited();
-		if (!m_storeLaunchAttempted.empty())
 		{
-			ProxyProcessIdentity::Snapshot snapshot;
-			if (ProxyProcessIdentity::QuerySnapshot(snapshot))
-				StoreLaunchHistory::PruneExited(m_storeLaunchAttempted, snapshot);
+			ProxySettingsInfo settings = {};
+			CPage1* page1 = g_MainTab ? g_MainTab->GetPage1() : NULL;
+			const bool childProxyEnabled = page1 && page1->GetProxySettings(&settings) &&
+				settings.bHookCreateProcess != FALSE;
+			const bool shouldCheckChildren = !m_childWatchIntervalMs &&
+				childProxyEnabled &&
+				g_MainTab && g_MainTab->IsProxyRunning() &&
+				m_processRegistry && m_processRegistry->SnapshotHooked(NULL, 0) > 0;
+			if (!m_storeLaunchAttempted.empty() || !m_hookedChildAttempted.empty() ||
+				!m_hookedChildObserved.empty() || shouldCheckChildren)
+			{
+				ProxyProcessIdentity::Snapshot snapshot;
+				if (ProxyProcessIdentity::QuerySnapshot(snapshot))
+				{
+					StoreLaunchHistory::PruneExited(m_storeLaunchAttempted, snapshot);
+					StoreLaunchHistory::PruneExited(m_hookedChildAttempted, snapshot);
+					HookedChildWatch::PruneObserved(m_hookedChildObserved, snapshot);
+					if (shouldCheckChildren)
+						CheckHookedChildren(&snapshot);
+				}
+			}
 		}
 		break;
 	case TIMER_PSLIST:
@@ -4787,6 +5166,12 @@ BOOL CPage3::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, 
     if (resolved.disposition == ShellUrlLaunch::TARGET_PASSTHROUGH)
     {
         response.decision = SHELL_LAUNCH_DECISION_PASSTHROUGH;
+        if (resolved.reason == L"UIAccess executable")
+        {
+            HWND pageWnd = GetSafeHwnd();
+            if (pageWnd)
+                ::PostMessage(pageWnd, WM_HOOKED_CHILD_BURST, 0, 0);
+        }
         if (g_GlobalProxy)
         {
             const CString caller = ResolveShellLogProcessName(request.callerPid, 0, L"Unknown process");
