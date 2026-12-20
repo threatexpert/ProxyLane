@@ -57,8 +57,7 @@ CMainTab::CMainTab()
 
 CMainTab::~CMainTab()
 {
-	if (g_GlobalProxy)
-		g_GlobalProxy->SetNpcapRelay(nullptr);
+	m_page5.SetNpcapRelay(nullptr);
 	DirectGuard::Leave();
 	if (m_brandIcon) ::DestroyIcon(m_brandIcon);
 	g_MainTab = NULL;
@@ -126,8 +125,7 @@ BOOL CMainTab::CreateTabCtrl(CWnd* parent)
 	if (m_guardSupported)
 	{
 		DirectGuard::Join();
-		if (g_GlobalProxy)
-			g_GlobalProxy->SetNpcapRelay(AdminHelper::NpcapRelay());
+		m_page5.SetNpcapRelay(AdminHelper::NpcapRelay());
 	}
 	const DirectGuard::Status protection = DirectGuard::Read();
 	m_guardWasEnabled = protection.enabled;
@@ -138,7 +136,7 @@ BOOL CMainTab::CreateTabCtrl(CWnd* parent)
 	if (m_guardSupported)
 	{
 		SetTimer(0x1011, 2000, NULL);
-		if (AdminHelper::ShouldAutoStart(protection.enabled) && !protection.running)
+		if (!protection.running && !protection.declined && (protection.enabled || AdminHelper::ShouldAutoStart(false)))
 			PostMessage(WM_APP + 184);
 	}
 	RefreshSidebarStatus();
@@ -541,10 +539,7 @@ void CMainTab::OpenGuardSettings()
 }
 
 LRESULT CMainTab::OnGuardStartup(WPARAM, LPARAM) {
-    const DirectGuard::Status s = DirectGuard::Read();
-    if (AdminHelper::ShouldAutoStart(s.enabled) && !s.running) {
-        DirectGuard::Open(GetSafeHwnd(), true);
-    }
+    DirectGuard::Open(GetSafeHwnd(), true);
     return 0;
 }
 void CMainTab::UpdateGuardStatus() {
@@ -579,12 +574,18 @@ void CMainTab::UpdateGuardStatus() {
     const bool backendChanged = m_guardBackendSeen != s.running;
     const bool lostBackend = m_guardBackendSeen && !s.running;
     m_guardBackendSeen = s.running;
-    if (backendChanged || enabledChanged) {
+    if (backendChanged || enabledChanged || m_helperDeclined != s.declined) {
+        m_helperDeclined = s.declined;
         if (!s.running) AdminHelper::DisconnectClient();
         m_page5.RefreshAdminHelper();
-        if (backendChanged) m_page5.RefreshNpcap();
+        if (backendChanged || enabledChanged) m_page5.RefreshNpcap();
     }
-    if ((prompt || lostBackend) && AdminHelper::ShouldAutoStart(s.enabled) && !s.running && !s.declined)
+    if (s.running && !backendChanged && !enabledChanged && AdminHelper::RelayRetryDue()) {
+        // Non-interactive only. Never reconnect from the datagram callback.
+        if (!AdminHelper::ShouldAutoStart(s.enabled)) AdminHelper::DisconnectClient();
+        m_page5.RefreshNpcap();
+    }
+    if ((prompt || lostBackend) && !s.running && !s.declined)
         PostMessage(WM_APP + 184);
     if (prompt) DirectGuard::SuggestLogon(GetSafeHwnd(), m_runningProfileName);
 }
@@ -592,8 +593,11 @@ void CMainTab::OnTimer(UINT_PTR eventId)
 {
 	if (eventId == 0x1011) {
         UpdateGuardStatus();
+        // Also drain pending replies after a failed wait registration, a lost
+        // notification or a nested modal loop. No process scan is involved.
+        m_page3.CheckHelperReplies();
         bool edit = false;
-        if (DirectGuard::RetryPending(edit) && (edit || AdminHelper::ShouldAutoStart(DirectGuard::Read().enabled)))
+        if (DirectGuard::RetryPending(edit))
             DirectGuard::Open(GetSafeHwnd(), !edit);
         return;
     }

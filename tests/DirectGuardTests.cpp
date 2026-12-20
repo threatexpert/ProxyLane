@@ -145,6 +145,19 @@ void Test(bool live)
 {
     Fixture fixture;
     const auto &root = fixture.dir;
+    {
+        GroupClient first(root), second(root);
+        int prompts = 0;
+        auto cancel = [&]() -> HANDLE { ++prompts; return nullptr; };
+        first.Request(false, cancel);
+        Expect(second.Declined(), "cancellation is visible across windows");
+        second.Request(false, cancel);
+        Expect(prompts == 1, "a stale automatic startup must not repeat UAC");
+        second.Request(false, cancel, true);
+        Expect(prompts == 2, "explicit authorization retries once");
+        first.Request(true, cancel);
+        Expect(prompts == 3, "opening the guard editor remains available");
+    }
     auto dir = fixture.dir;
     auto held = Join(dir, L"status-probe");
     WriteTextFile(held, L"first");

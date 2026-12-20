@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "AdminHelper.h"
+#include "AdminHelperIo.h"
 #include "ConfigStorage.h"
 #include "DirectGuard.h"
 #include "GuardGroup.h"
@@ -138,7 +139,7 @@ namespace
 		if (!getServerPid)
 			return false;
 
-		HANDLE pipe = CreateFileA(pipeName, FILE_READ_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		HANDLE pipe = AdminHelperIo::OpenForOwnerCheck(pipeName);
 		if (pipe == INVALID_HANDLE_VALUE)
 			return false;
 		ULONG serverPid = 0;
@@ -225,36 +226,6 @@ namespace
 		return true;
 	}
 
-	bool ReadExactSync(HANDLE pipe, void* buffer, DWORD bytes)
-	{
-		BYTE* out = static_cast<BYTE*>(buffer);
-		DWORD remaining = bytes;
-		while (remaining > 0)
-		{
-			DWORD chunk = 0;
-			if (!ReadFile(pipe, out, remaining, &chunk, nullptr) || chunk == 0)
-				return false;
-			out += chunk;
-			remaining -= chunk;
-		}
-		return true;
-	}
-
-	bool WriteExactSync(HANDLE pipe, const void* buffer, DWORD bytes)
-	{
-		const BYTE* in = static_cast<const BYTE*>(buffer);
-		DWORD remaining = bytes;
-		while (remaining > 0)
-		{
-			DWORD chunk = 0;
-			if (!WriteFile(pipe, in, remaining, &chunk, nullptr) || chunk == 0)
-				return false;
-			in += chunk;
-			remaining -= chunk;
-		}
-		return true;
-	}
-
 	class ClientState
 	{
 	public:
@@ -265,40 +236,35 @@ namespace
 			DeleteCriticalSection(&m_lock);
 		}
 
+		bool RetryDue() { return m_recovery.Due(GetTickCount()); }
+
 		void Disconnect()
 		{
 			EnterCriticalSection(&m_lock);
 			ClosePipeLocked();
+			m_recovery.Reset();
 			LeaveCriticalSection(&m_lock);
 		}
 
-		bool CallAttachUiAccess(DWORD targetPid, ULONGLONG targetCreationTime, LPCSTR prcPipeName, DWORD& win32Error,
-			char* detail, size_t detailCapacity)
+		bool Probe()
 		{
-			win32Error = ERROR_GEN_FAILURE;
-			if (detail && detailCapacity) detail[0] = '\0';
+			DWORD reply = 0;
+			return RoundTrip(AdminHelperProtocol::OpPing, nullptr, 0, nullptr, 0,
+				&reply, sizeof(reply)) && reply == AdminHelperProtocol::Magic;
+		}
+
+		bool CallAttachUiAccess(DWORD targetPid, ULONGLONG targetCreationTime, LPCSTR prcPipeName,
+			AdminHelperIo::AttachReply& reply)
+		{
 			if (targetPid <= 4 || !targetCreationTime || !AdminHelperProtocol::IsValidPrcPipeName(prcPipeName))
-			{
-				if (detail && detailCapacity) strncpy_s(detail, detailCapacity, "invalid-request", _TRUNCATE);
 				return false;
-			}
 
 			AdminHelperProtocol::AttachUiAccessRequest body = {};
 			body.targetPid = targetPid;
 			body.targetCreationTime = targetCreationTime;
 			strncpy_s(body.pipeName, sizeof(body.pipeName), prcPipeName, _TRUNCATE);
-
-			AdminHelperProtocol::AttachUiAccessReply reply = {};
-			if (!RoundTrip(AdminHelperProtocol::OpAttachUiAccess, &body, sizeof(body), nullptr, 0, &reply, sizeof(reply)))
-			{
-				if (detail && detailCapacity) strncpy_s(detail, detailCapacity, "helper-unavailable", _TRUNCATE);
-				return false;
-			}
-			win32Error = reply.win32Error;
-			reply.detail[sizeof(reply.detail) - 1] = '\0';
-			if (detail && detailCapacity)
-				strncpy_s(detail, detailCapacity, reply.detail, _TRUNCATE);
-			return true;
+			return RoundTrip(AdminHelperProtocol::OpAttachUiAccess, &body, sizeof(body),
+				nullptr, 0, nullptr, 0, nullptr, &reply);
 		}
 
 		NpcapStatus CallNpcapConfigure(NpcapAction action, char* detail, size_t capacity)
@@ -311,7 +277,11 @@ namespace
 			body.action = static_cast<DWORD>(action);
 			AdminHelperProtocol::NpcapConfigureReply reply = {};
 			if (!RoundTrip(AdminHelperProtocol::OpNpcapConfigure, &body, sizeof(body), nullptr, 0, &reply, sizeof(reply)))
-				return NpcapStatus::NeedsAuthorization;
+				return m_recovery.ConfigurationFailed();
+
+			// A real status (including a denial) supersedes a transport error.
+			m_recovery.Reset(action == NpcapAction::EnableIfAuthorized &&
+				reply.status == static_cast<DWORD>(NpcapStatus::Ready));
 
 			reply.detail[sizeof(reply.detail) - 1] = '\0';
 			if (detail && capacity)
@@ -321,14 +291,14 @@ namespace
 			return static_cast<NpcapStatus>(reply.status);
 		}
 
-		bool CallNpcapDeliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length,
+		NpcapDelivery CallNpcapDeliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length,
 			NpcapStatus* outStatus, char* detail, size_t capacity)
 		{
 			if (detail && capacity) detail[0] = '\0';
 			if (length < 0 || static_cast<DWORD>(length) > AdminHelperProtocol::MaxUdpPayloadBytes)
 			{
 				if (outStatus) *outStatus = NpcapStatus::Ready;
-				return false;
+				return NpcapDelivery::Fallback;
 			}
 
 			AdminHelperProtocol::NpcapDeliverHeader hdr = {};
@@ -337,11 +307,12 @@ namespace
 			hdr.dataBytes = static_cast<DWORD>(length);
 
 			AdminHelperProtocol::NpcapDeliverReply reply = {};
+			bool submitted = false;
 			if (!RoundTrip(AdminHelperProtocol::OpNpcapDeliver, &hdr, sizeof(hdr),
-				length ? data : nullptr, static_cast<DWORD>(length), &reply, sizeof(reply)))
+				length ? data : nullptr, static_cast<DWORD>(length), &reply, sizeof(reply), &submitted))
 			{
-				if (outStatus) *outStatus = NpcapStatus::NeedsAuthorization;
-				return false;
+				if (outStatus) *outStatus = NpcapStatus::RelayUnavailable;
+				return m_recovery.Lost(submitted);
 			}
 
 			reply.detail[sizeof(reply.detail) - 1] = '\0';
@@ -353,7 +324,7 @@ namespace
 					? static_cast<NpcapStatus>(reply.status)
 					: NpcapStatus::Failed;
 			}
-			return reply.delivered != 0;
+			return reply.Result();
 		}
 
 	private:
@@ -372,6 +343,8 @@ namespace
 			const DirectGuard::Status guard = DirectGuard::Read();
 			if (!ShouldAutoStart(guard.enabled))
 			{
+				// Turning the helper off is a deliberate policy change.
+				m_recovery.Reset();
 				ClosePipeLocked();
 				return false;
 			}
@@ -386,13 +359,13 @@ namespace
 			ClosePipeLocked();
 
 			HANDLE pipe = CreateFileW(targetPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
-				nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+				nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | AdminHelperIo::ClientSecurity, nullptr);
 			if (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY)
 			{
 				if (WaitNamedPipeW(targetPipe.c_str(), 150))
 				{
 					pipe = CreateFileW(targetPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
-						nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+						nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | AdminHelperIo::ClientSecurity, nullptr);
 				}
 			}
 			if (pipe == INVALID_HANDLE_VALUE)
@@ -406,36 +379,55 @@ namespace
 		bool RoundTrip(AdminHelperProtocol::OpCode op,
 			const void* head, DWORD headBytes,
 			const void* extra, DWORD extraBytes,
-			void* reply, DWORD replyBytes)
+			void* reply, DWORD replyBytes, bool* submitted = nullptr,
+			AdminHelperIo::AttachReply* attach = nullptr)
 		{
-			EnterCriticalSection(&m_lock);
-			bool ok = false;
-			for (int attempt = 0; attempt < 2 && !ok; ++attempt)
+			struct Lock {
+				CRITICAL_SECTION& cs;
+				explicit Lock(CRITICAL_SECTION& value) : cs(value) { EnterCriticalSection(&cs); }
+				~Lock() { LeaveCriticalSection(&cs); }
+			} lock(m_lock);
+			// Deliver uses only the channel established by Configure. Never
+			// consult GUI settings or reopen a pipe on the UDP event thread.
+			const bool datagram = op == AdminHelperProtocol::OpNpcapDeliver;
+			if (datagram ? m_pipe == INVALID_HANDLE_VALUE : !EnsureConnectedLocked())
+				return false;
+			if (!m_io) m_io.Attach(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+			if (!m_io) return false;
+			const DWORD timeout = datagram ? 50 : (op == AdminHelperProtocol::OpPing ? 150 : 1500);
+			AdminHelperIo::Exchange io(m_pipe, m_io, timeout);
+			if (op == AdminHelperProtocol::OpAttachUiAccess)
 			{
-				if (!EnsureConnectedLocked())
-					break;
-				AdminHelperProtocol::RequestHeader req = {};
-				req.magic = AdminHelperProtocol::Magic;
-				req.version = AdminHelperProtocol::Version;
-				req.op = static_cast<DWORD>(op);
-				req.payloadBytes = headBytes + extraBytes;
-
-				if (WriteExactSync(m_pipe, &req, sizeof(req)) &&
-					(!headBytes || WriteExactSync(m_pipe, head, headBytes)) &&
-					(!extraBytes || WriteExactSync(m_pipe, extra, extraBytes)) &&
-					ReadExactSync(m_pipe, reply, replyBytes))
-				{
-					ok = true;
-				}
-				else
+				// A shared Guard can reject this instance before reading any
+				// request. Confirm acceptance on this pipe before submission.
+				DWORD pong = 0;
+				if (!io.Submit(AdminHelperProtocol::OpPing, nullptr, 0, nullptr, 0) ||
+					!io.Read(&pong, sizeof(pong)) || pong != AdminHelperProtocol::Magic)
 				{
 					ClosePipeLocked();
+					return false;
 				}
 			}
-			LeaveCriticalSection(&m_lock);
-			return ok;
+			if (io.Submit(op, head, headBytes, extra, extraBytes))
+			{
+				if (attach)
+				{
+					// The submission deadline does not cover the helper's work.
+					attach->Take(m_pipe, m_io.Detach());
+					m_pipe = INVALID_HANDLE_VALUE;
+					m_pipeName.clear();
+					return true;
+				}
+				if (submitted) *submitted = true;
+				if (io.Read(reply, replyBytes)) return true;
+			}
+			// Never replay a potentially delivered datagram or attach request.
+			ClosePipeLocked();
+			return false;
 		}
 
+		AdminHelperIo::RelayRecovery m_recovery;
+		CHandle m_io;
 		CRITICAL_SECTION m_lock;
 		HANDLE m_pipe = INVALID_HANDLE_VALUE;
 		std::wstring m_pipeName;
@@ -451,7 +443,7 @@ namespace
 			return m_client.CallNpcapConfigure(action, detail, capacity);
 		}
 
-		bool Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length,
+		NpcapDelivery Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length,
 			NpcapStatus* outStatus, char* detail, size_t capacity) override
 		{
 			return m_client.CallNpcapDeliver(source, application, data, length, outStatus, detail, capacity);
@@ -466,7 +458,24 @@ namespace
 		static ClientState instance;
 		return instance;
 	}
+
+	// A slow control request must not hold the UDP transport lock.
+	ClientState& RelayClient()
+	{
+		static ClientState relay;
+		return relay;
+	}
 } // namespace
+
+bool RelayRetryDue()
+{
+	return RelayClient().RetryDue();
+}
+
+bool Available()
+{
+	return SharedClient().Probe();
+}
 
 bool UserEnabled()
 {
@@ -491,21 +500,22 @@ bool ShouldAutoStart(bool directGuardEnabled)
 		UserEnabled(), directGuardEnabled, ProxyLaneIsCurrentProcessElevated() != FALSE);
 }
 
-bool TryAttachUiAccess(DWORD targetPid, ULONGLONG targetCreationTime, LPCSTR prcPipeName, DWORD& win32Error,
-	char* detail, size_t detailCapacity)
+bool TryAttachUiAccess(DWORD targetPid, ULONGLONG targetCreationTime, LPCSTR prcPipeName,
+	AdminHelperIo::AttachReply& reply)
 {
-	return SharedClient().CallAttachUiAccess(targetPid, targetCreationTime, prcPipeName, win32Error, detail, detailCapacity);
+	return SharedClient().CallAttachUiAccess(targetPid, targetCreationTime, prcPipeName, reply);
 }
 
 INpcapUdpRelay* NpcapRelay()
 {
-	static HelperNpcapRelay relay(SharedClient());
+	static HelperNpcapRelay relay(RelayClient());
 	return &relay;
 }
 
 void DisconnectClient()
 {
 	SharedClient().Disconnect();
+	RelayClient().Disconnect();
 }
 
 struct Server::Impl
@@ -838,7 +848,14 @@ struct Server::Impl
 			if (hdr.magic != AdminHelperProtocol::Magic || hdr.version != AdminHelperProtocol::Version)
 				break;
 
-			if (hdr.op == AdminHelperProtocol::OpAttachUiAccess)
+			if (hdr.op == AdminHelperProtocol::OpPing)
+			{
+				if (hdr.payloadBytes) break;
+				const DWORD reply = AdminHelperProtocol::Magic;
+				if (!WriteExactOverlapped(pipe, &reply, sizeof(reply), workerIoEvent, stopEvent, doneEvent))
+					break;
+			}
+			else if (hdr.op == AdminHelperProtocol::OpAttachUiAccess)
 			{
 				if (hdr.payloadBytes != sizeof(AdminHelperProtocol::AttachUiAccessRequest))
 					break;
@@ -983,7 +1000,6 @@ struct Server::Impl
 			DWORD clientPid = 0;
 			if (!AuthenticateClient(pipe, clientPid))
 			{
-				FlushFileBuffers(pipe);
 				DisconnectNamedPipe(pipe);
 				CloseHandle(pipe);
 				continue;
@@ -997,7 +1013,6 @@ struct Server::Impl
 					CHandle workerIo(CreateEventW(nullptr, TRUE, FALSE, nullptr));
 					if (workerIo)
 						ServeClient(pipe, clientPid, workerIo);
-					FlushFileBuffers(pipe);
 					DisconnectNamedPipe(pipe);
 					CloseHandle(pipe);
 					rawWorker->finished.store(true);
@@ -1008,7 +1023,6 @@ struct Server::Impl
 			}
 			catch (...)
 			{
-				FlushFileBuffers(pipe);
 				DisconnectNamedPipe(pipe);
 				CloseHandle(pipe);
 			}

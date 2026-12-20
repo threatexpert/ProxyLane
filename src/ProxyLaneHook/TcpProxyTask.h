@@ -50,8 +50,9 @@ private:
     static const UINT_PTR TIMER_SNIFF_SNI = 2;
     bool m_sniffingSni = false;
     DWORD m_sniffStartTick = 0;
-    BOOL BeginUpstream(IProxyLog::ConnectionStage& stage);
-    void TrySniffClientHello(bool timedOut);
+    BOOL BeginUpstream(IProxyLog::ConnectionStage& stage, bool nameFromSni = false);
+    void TrySniffClientHello(bool finish);
+    void AbortSniff();
     BOOL ConnectResolved();
     bool m_reconnectSelected = false, m_reconnectPending = false;
 

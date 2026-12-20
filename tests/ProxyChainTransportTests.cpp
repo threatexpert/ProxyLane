@@ -16,6 +16,8 @@
 #include <memory>
 #include <algorithm>
 #include "../src/ProxyLaneHook/ProxyModule.h"
+#include "TlsHelloFixture.h"
+#include "../src/ProxyLaneHook/TlsSniSniffer.h"
 
 static void Check(bool ok, const char* message)
 {
@@ -79,6 +81,7 @@ public:
 	~Server() { Stop(); }
 
 	bool reject = false;
+	bool localSniffFixture = false;
 	DWORD replyDelay = 0;
 	std::string user, pass;
 
@@ -188,6 +191,8 @@ private:
 
 		unsigned char reply[10] = { 5, 0, 0, 1 };
 		Sleep(replyDelay);
+		// Never resolve or dial the synthetic public address in the SNI tests.
+		if (localSniffFixture) return SendAll(s, reply, sizeof(reply));
 		if (!reject) upstream = ConnectTo(host, port);
 		if (upstream == INVALID_SOCKET)
 		{
@@ -240,6 +245,7 @@ private:
 			if (FD_ISSET(a, &ready))
 			{
 				int n = recv(a, buffer, sizeof(buffer), 0);
+				if (!n && localSniffFixture) SendAll(a, "FIN", 3);
 				if (n <= 0 || !SendAll(b == INVALID_SOCKET ? a : b, buffer, n)) return;
 			}
 			if (b != INVALID_SOCKET && FD_ISSET(b, &ready))
@@ -342,7 +348,9 @@ static void PipeRead(HANDLE pipe, void* data, DWORD size)
 
 // Sends one connection through the PRC with the given chain; returns whether
 // a byte round-trips through the echo target.
-static bool Through(Settings& settings, Log& log, WORD targetPort, bool byName, const char* targetIp = NULL)
+enum class SniffCase { None, SplitHello, EmptyFin, PartialFin, Timeout };
+static bool Through(Settings& settings, Log& log, WORD targetPort, bool byName, const char* targetIp = NULL,
+	SniffCase sniff = SniffCase::None)
 {
 	IGlobalProxy* proxy = GetGlobalProxyInstance();
 	Check(proxy != NULL, "global proxy");
@@ -380,6 +388,8 @@ static bool Through(Settings& settings, Log& log, WORD targetPort, bool byName, 
 	FILETIME created, exited, kernel, user;
 	Check(GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) != FALSE, "process identity");
 	registration.processCreateTime = ((ULONGLONG)created.dwHighDateTime << 32) | created.dwLowDateTime;
+	if (sniff != SniffCase::None)
+		proxy->GetProcessRegistry()->MarkLateAttached(registration.dwPid, registration.processCreateTime);
 	registration.srcAddr = source;
 	registration.dstAddr.SetIP(targetIp ? targetIp : byName ? "198.18.0.1" : "127.0.0.1");
 	registration.dstAddr.SetPort(targetPort);
@@ -397,10 +407,36 @@ static bool Through(Settings& settings, Log& log, WORD targetPort, bool byName, 
 	Check(connect(client, &startup.tcpaddr, startup.tcpaddr.Size()) == 0, "connect PRC");
 	DWORD receiveTimeout = 5000;
 	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (char*)&receiveTimeout, sizeof(receiveTimeout));
-	const char payload[] = "chain-ok";
-	char reply[sizeof(payload)] = {};
-	const bool echo = SendAll(client, payload, sizeof(payload)) &&
-		RecvAll(client, reply, sizeof(reply)) && memcmp(payload, reply, sizeof(payload)) == 0;
+	bool echo = false;
+	if (sniff == SniffCase::None)
+	{
+		const char payload[] = "chain-ok";
+		char reply[sizeof(payload)] = {};
+		echo = SendAll(client, payload, sizeof(payload)) &&
+			RecvAll(client, reply, sizeof(reply)) && memcmp(payload, reply, sizeof(payload)) == 0;
+	}
+	else
+	{
+		auto bytes = BuildClientHello("relay.example", false);
+		if (sniff != SniffCase::EmptyFin)
+			Check(SendAll(client, bytes.data(), 3), "send short TLS prefix");
+		if (sniff == SniffCase::SplitHello)
+		{
+			Sleep(30);
+			Check(SendAll(client, bytes.data() + 3, (int)bytes.size() - 3), "send remaining ClientHello");
+		}
+		else
+		{
+			bytes.resize(sniff == SniffCase::EmptyFin ? 0 : 3);
+			if (sniff != SniffCase::Timeout)
+			{
+				Check(shutdown(client, SD_SEND) == 0, "client half-close");
+				bytes.insert(bytes.end(), {'F','I','N'});
+			}
+		}
+		std::vector<BYTE> reply(bytes.size());
+		echo = RecvAll(client, reply.data(), (int)reply.size()) && reply == bytes;
+	}
 	closesocket(client);
 	Sleep(300);
 	Check(proxy->DisableProxy() != FALSE, "disable proxy");
@@ -408,6 +444,66 @@ static bool Through(Settings& settings, Log& log, WORD targetPort, bool byName, 
 	log.Detach();
 	ReleaseGlobalProxyInstance();
 	return echo;
+}
+
+static void TestSniffing(WORD echoPort)
+{
+	// No repeated read notifications on a partial record: all input must
+	// leave the kernel receive queue while we wait for the next fragment.
+	Server echo(Server::ECHO);
+	SOCKET s = ConnectTo("127.0.0.1", std::to_string(echo.Start()));
+	Check(s != INVALID_SOCKET && SendAll(s, "\x16\x03\x03", 3), "short prefix");
+	DWORD timeout = 2000;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+	char prefix[3];
+	for (int i = 0; i < 100 && recv(s, prefix, 3, MSG_PEEK) != 3; ++i) Sleep(1);
+	Check(recv(s, prefix, 3, MSG_PEEK) == 3, "prefix available");
+	TlsSniSniffer::ClientPrefix input;
+	std::string host;
+	Check(input.Read(s, false, host) == TlsSniSniffer::ClientPrefix::Waiting, "await second fragment");
+	u_long queued = 0;
+	Check(!ioctlsocket(s, FIONREAD, &queued) && !queued, "no unread bytes to re-arm FD_READ");
+	char replay[3];
+	Check(input.Replay(replay, 1, 0) == 1 && input.Replay(replay + 1, 2, 0) == 2 &&
+		!memcmp(prefix, replay, 3) && !input.Pending(), "replay prefix once");
+	closesocket(s);
+	struct SniffSettings : Settings
+	{
+		BOOL GetProxyInfo(const LPPRCClient client, LPProxyInfo result) override
+		{
+			if (strcmp(client->szDomainName, "relay.example"))
+				return Settings::GetProxyInfo(client, result);
+			// Map the test address onto loopback after the public IP eligibility
+			// check. No DoH/redirect flag may mask an unwanted name lookup.
+			*result = Hop(TEXT("NOPROXY"), 0);
+			client->dstAddr.SetIP("127.0.0.1");
+			Check(!client->HasProxyDestination(), "sniffed direct destination has no override");
+			return TRUE;
+		}
+	};
+	struct RouteLog : Log
+	{
+		int direct = 0, proxied = 0;
+		void OnConnectionEvent(ConnectionEvent event, const LPPRCClient c, LPCWSTR) override
+		{
+			if (event == ROUTE_PROXY) ++proxied;
+			if (event == ROUTE_DIRECT && !strcmp(c->szDomainName, "relay.example")) ++direct;
+		}
+	};
+	Server local(Server::SOCKS5);
+	local.localSniffFixture = true;
+	local.Start();
+	for (auto mode : {SniffCase::SplitHello, SniffCase::EmptyFin, SniffCase::PartialFin, SniffCase::Timeout})
+	{
+		SniffSettings settings;
+		RouteLog log;
+		settings.chain.push_back(Hop(TEXT("SOCKS5"), local.Port()));
+		Check(Through(settings, log, echoPort, false, "192.0.2.10", mode), "sniff prefix and FIN response");
+		const bool direct = mode == SniffCase::SplitHello;
+		Check(log.direct == int(direct) && log.proxied == int(!direct), "only final route logged");
+	}
+	Check(local.Accepted() == 3, "SNI direct decision precedes SOCKS connect");
+	puts("PASS fragmented SNI, direct route logging, empty and partial FIN, timeout replay");
 }
 
 class TesterResult : public IProxyTesterCallback
@@ -727,6 +823,7 @@ int main()
 			"code " + std::to_string(code) + ", hop " + std::to_string(hop));
 	}
 
+	TestSniffing(target);
 	echo.Stop();
 	WSACleanup();
 	puts(passed ? "Proxy chain transport tests passed" : "Proxy chain transport tests FAILED");

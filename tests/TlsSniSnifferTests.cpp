@@ -13,82 +13,9 @@ namespace
 		std::cerr << "TlsSniSnifferTests failed: " << message << std::endl;
 		return 1;
 	}
-
-	void PushU16(std::vector<BYTE>& out, unsigned int value)
-	{
-		out.push_back(static_cast<BYTE>((value >> 8) & 0xFF));
-		out.push_back(static_cast<BYTE>(value & 0xFF));
-	}
-
-	void PushU24(std::vector<BYTE>& out, unsigned int value)
-	{
-		out.push_back(static_cast<BYTE>((value >> 16) & 0xFF));
-		out.push_back(static_cast<BYTE>((value >> 8) & 0xFF));
-		out.push_back(static_cast<BYTE>(value & 0xFF));
-	}
-
-	std::vector<BYTE> BuildClientHello(const std::string& sni, bool includeEch, bool omitExtensions = false)
-	{
-		std::vector<BYTE> exts;
-		if (!sni.empty())
-		{
-			// server_name extension (0x0000)
-			std::vector<BYTE> sniBody;
-			PushU16(sniBody, static_cast<unsigned int>(3 + sni.size()));
-			sniBody.push_back(0x00); // host_name
-			PushU16(sniBody, static_cast<unsigned int>(sni.size()));
-			sniBody.insert(sniBody.end(), sni.begin(), sni.end());
-
-			PushU16(exts, 0x0000);
-			PushU16(exts, static_cast<unsigned int>(sniBody.size()));
-			exts.insert(exts.end(), sniBody.begin(), sniBody.end());
-		}
-		// Include a dummy ALPN extension
-		{
-			PushU16(exts, 0x0010);
-			PushU16(exts, 5);
-			PushU16(exts, 3);
-			exts.push_back(2);
-			exts.push_back('h');
-			exts.push_back('2');
-		}
-		if (includeEch)
-		{
-			PushU16(exts, 0xfe0d); // RFC 9637 ECH
-			PushU16(exts, 4);
-			exts.push_back(0);
-			exts.push_back(1);
-			exts.push_back(2);
-			exts.push_back(3);
-		}
-
-		std::vector<BYTE> body;
-		body.push_back(0x03); body.push_back(0x03); // TLS 1.2 legacy_version
-		for (int i = 0; i < 32; ++i) body.push_back(static_cast<BYTE>(i)); // Random
-		body.push_back(0); // SessionID len
-		PushU16(body, 2); // CipherSuites len
-		PushU16(body, 0x1301); // TLS_AES_128_GCM_SHA256
-		body.push_back(1); // CompressionMethods len
-		body.push_back(0); // null compression
-		if (!omitExtensions)
-		{
-			PushU16(body, static_cast<unsigned int>(exts.size()));
-			body.insert(body.end(), exts.begin(), exts.end());
-		}
-
-		std::vector<BYTE> handshake;
-		handshake.push_back(0x01); // ClientHello
-		PushU24(handshake, static_cast<unsigned int>(body.size()));
-		handshake.insert(handshake.end(), body.begin(), body.end());
-
-		std::vector<BYTE> record;
-		record.push_back(0x16); // Handshake
-		record.push_back(0x03); record.push_back(0x01); // TLS 1.0 record layer
-		PushU16(record, static_cast<unsigned int>(handshake.size()));
-		record.insert(record.end(), handshake.begin(), handshake.end());
-		return record;
-	}
 }
+#include "TlsHelloFixture.h"
+
 
 int TlsSniSnifferTestsMain()
 {
@@ -197,6 +124,25 @@ int TlsSniSnifferTestsMain()
 	psi.nDNSOption = PSI_DNSOPT_DOH;
 	if (!ShouldSniff(client, psi, proxy, true))
 		return Fail("SOCKS4 with DoH should trigger SNI sniffing");
+
+	// A name learned from TLS is not an instruction to resolve again on bypass.
+	strcpy_s(client.szDomainName, "relay.example");
+	for (const char* ip : {"192.0.2.10", "2001:db8::10"})
+	{
+		client.dstAddr.Clear();
+		client.dstAddr.SetIP(ip);
+		client.dstAddr.SetPort(8443);
+		strcpy_s(proxy.strProxyType.szbuf, "DIRECT");
+		if (ConnectByName(client, proxy, true) || !ConnectByName(client, proxy, false))
+			return Fail("preserve direct IP only for a name learned from SNI");
+		strcpy_s(proxy.strProxyType.szbuf, "SOCKS5");
+		if (!ConnectByName(client, proxy, true))
+			return Fail("remote proxy still receives the SNI name");
+		client.routingFlags |= PRC_CLIENT_FLAG_DOH_RESOLVED;
+		if (ConnectByName(client, proxy, true) || ConnectByName(client, proxy, false))
+			return Fail("an explicit DoH address wins over either name");
+		client.routingFlags = 0;
+	}
 
 	// 7. CProcessRegistry late-attached tracking and PID reuse safety
 	CProcessRegistry registry;

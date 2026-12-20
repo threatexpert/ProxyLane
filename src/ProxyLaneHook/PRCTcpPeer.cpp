@@ -59,7 +59,7 @@ void CPRCTcpPeer::SetPartner(CPRCTcpPeer *pPartner)
 }
 
 BOOL CPRCTcpPeer::ConnectProxy(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo,
-	IProxyLog::ConnectionStage& stage, const ProxyChain *lpChain)
+	IProxyLog::ConnectionStage& stage, const ProxyChain *lpChain, bool nameFromSni)
 {
 
 	stage = IProxyLog::STAGE_TRANSPORT;
@@ -74,8 +74,7 @@ BOOL CPRCTcpPeer::ConnectProxy(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo,
 
 	BOOL bConnect = FALSE;
 	const _SockAddr& destination = lpPRCClient->GetProxyDestination();
-	const bool connectByName = lpPRCClient->IsDNValid() &&
-		!lpPRCClient->HasProxyDestination();
+	const bool connectByName = TlsSniSniffer::ConnectByName(*lpPRCClient, *lpProxyInfo, nameFromSni);
 
 	// ConnectRawByName resolves IPv4 with WSAAsyncGetHostByName. The fake
 	// address is only an identity token and must not choose the socket family.
@@ -225,8 +224,16 @@ BOOL CPRCTcpPeer::HasPendingSecureRead() const
 //	::SendMessage(GetHelperWindowHandle(), m_SocketData.nSocketIndex + WM_SOCKETEX_NOTIFY, m_SocketData.hSocket, lParam);
 //}
 
+// Both normal forwarding and the monitoring bridge read through this method.
+int CPRCTcpPeer::Receive(void* buffer, int size, int flags)
+{
+	if (m_prefix.Pending()) return m_prefix.Replay(buffer, size, flags);
+	return CAsyncSocketEx::Receive(buffer, size, flags);
+}
+
 int CPRCTcpPeer::TestSocketStatus(long lEvent)
 {
+	if ((lEvent & FD_READ) && m_prefix.Pending()) return 1;
 	if (m_pChain && m_pChain->HasSsh())
 		return ((lEvent & FD_READ) && HasPendingSecureRead()) || ((lEvent & FD_WRITE) && m_bForwardingReady);
 	DWORD timepassed = 0;
@@ -266,11 +273,8 @@ void CPRCTcpPeer::ClearBuffer()
 void CPRCTcpPeer::OnReceive(int nErrorCode)
 {
 	if (m_pNotify->HandleSniffReceive(this, nErrorCode)) return;
-	// Calling recv(MSG_PEEK) during SNI sniffing re-arms Winsock FD_READ and
-	// can leave a stale FD_READ queued on the helper window after sniffing
-	// finishes. Do not consume client bytes (or fail TransferSend with
-	// WSAENOTSOCK) before the upstream peer finishes connecting; OnConnect()
-	// re-enables and triggers FD_READ once m_bForwardingReady is TRUE.
+	// A queued FD_READ may outlive sniffing. OnConnect resumes reads and
+	// checks the saved prefix even if Winsock's receive queue is now empty.
 	if (!m_pProxyLayer && (!m_pPartner || !m_pPartner->m_bForwardingReady)) return;
 	if (m_pNotify->m_pMitm) { m_pNotify->m_pMitm->OnRead(this, nErrorCode); return; }
 	const int MAX_EVENT_READ_BYTES = MAXTCPBUFSIZE * 16;

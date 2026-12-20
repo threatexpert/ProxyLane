@@ -114,13 +114,25 @@ def race(simultaneous_exit=False):
                 event.Close()
 
 
-def release_hosts(live):
+def release_hosts(live, mixed=False):
     with tempfile.TemporaryDirectory(prefix="PL guard windows ") as tmp:
         folder = Path(tmp)
         scope = prepare(folder)
+        # Simulate a declined startup request until the isolated backend appears.
+        # Neither opening a second window nor starting profiles may prompt again.
+        declined = None if live else win32event.CreateEvent(None, True, True, scope + "Declined")
         for name in ("ProxyLane64.exe", "ProxyLaneHook64.dll", "ProxyLaneHook32.dll"):
             shutil.copy2(ROOT / "bin" / name, folder / name)
         exe = folder / "ProxyLane64.exe"
+        # On x64 Windows the Win32 GUI forwards to ProxyLane64.exe. Exercise
+        # cross-bitness with a Win32 coordinator and two distinct GUI files.
+        # Both names resolve to ProxyLane.ini in portable mode.
+        peer = folder / "ProxyLane.exe" if mixed else exe
+        coordinator = FIXTURE
+        if mixed:
+            coordinator = ROOT / "tests/bin/Win32/Release/DirectGuardTests.exe"
+            assert subprocess.check_output([str(coordinator), "--group-name", tmp], text=True).strip() == scope
+            shutil.copy2(exe, peer)
         (folder / "portable.flag").touch()
         (folder / "ProxyLane.ini").write_text(
             "[options]\nlanguage=en-US\nlastselected=Local\n[proxy_Local]\nType=NOPROXY\nHookChildProcess=0\n",
@@ -144,7 +156,7 @@ def release_hosts(live):
             win32gui.PostMessage(page, 0x111, control, win32gui.GetDlgItem(page, control))
 
         try:
-            hosts.extend(subprocess.Popen([str(exe)], cwd=tmp) for _ in range(2))
+            hosts.extend(subprocess.Popen([str(image)], cwd=tmp) for image in (exe, peer))
             main = [wait(lambda h=h: next((w for w in windows(h.pid) if settings_page(w)), None), "PL window")
                     for h in hosts]
             pages = [settings_page(m) for m in main]
@@ -165,7 +177,8 @@ def release_hosts(live):
                     assert color in set(region.getdata()), (caption, color)
             if not live:
                 check_sidebar(pages[0], "Direct guard configured", (102, 112, 133))
-                backend = subprocess.Popen([str(FIXTURE), "--shared-fixture", tmp])
+                assert signaled(scope + "Declined") and not signaled(scope + "Starting", presence=True)
+                backend = subprocess.Popen([str(coordinator), "--shared-fixture", tmp])
                 wait(lambda: signaled(scope + "Ready"), "fixture uses the shared backend scope")
             # Queue both real proxy start commands before waiting for either window.
             for page in pages:
@@ -177,6 +190,14 @@ def release_hosts(live):
                 assert len(pids) == 1, ("expected one elevated release backend", pids)
             if not live:
                 check_sidebar(pages[0], "Direct connection guard on", (22, 163, 74))
+                # DirectGuard's fixture owns the common Ready event but has no
+                # helper pipe. Both PL windows must distinguish these states.
+                if not ctypes.windll.shell32.IsUserAnAdmin():
+                    for host in hosts:
+                        about = wait(lambda: next((page_with(w, 0x2539) for w in windows(host.pid)
+                                                   if page_with(w, 0x2539)), None), "administrator helper row")
+                        wait(lambda: "cannot reach" in control_text(about, 0x2539),
+                             "shared Ready does not imply a usable helper")
             pid = next(iter(pids)) if live else backend.pid
             def open_from(page):
                 label = win32gui.GetDlgItem(win32gui.GetParent(page), 0x1010)
@@ -275,15 +296,19 @@ def release_hosts(live):
                     backend.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     stop_process(backend)
+            if declined is not None:
+                declined.Close()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--live", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true")
+    mode.add_argument("--mixed", action="store_true", help="use an isolated Win32 backend with two separate x64 GUI images")
     args = parser.parse_args()
     if KERNEL.GetModuleHandleW("ProxyLaneHook64.dll"):
         assert ctypes.WinDLL("ProxyLaneHook64.dll").gp_UnhookWinsock()
     if not args.live:
         race()
         race(simultaneous_exit=True)
-    release_hosts(args.live)
+    release_hosts(args.live, args.mixed)

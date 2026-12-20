@@ -48,5 +48,6 @@ void LogUdpFirstDatagram(CProxyReceptionCentre *receptionCentre,
 void LogUdpNpcapReply(CProxyReceptionCentre *receptionCentre, const LPPRCClient lpC);
 void LogDnsRedirect(const LPPRCClient lpC, LPCWSTR processName,
     CProxyReceptionCentre* receptionCentre = NULL);
+void LogTcpRoute(LPPRCClient client, ProxyInfo& proxy, LPCWSTR processName);
 void LogProxyFailure(CProxyReceptionCentre* receptionCentre, const LPPRCClient client,
 	BOOL connectingProxy, int socketError, LPCSTR detail);

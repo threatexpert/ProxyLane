@@ -456,9 +456,9 @@ def check_entry(root):
         try:
             def settings_row():
                 for window in windows(host.pid):
-                    page = page_with(window, 0x253C)
+                    page = page_with(window, 0x2541)
                     if page:
-                        left, _, right, _ = win32gui.GetWindowRect(win32gui.GetDlgItem(page, 0x253C))
+                        left, _, right, _ = win32gui.GetWindowRect(win32gui.GetDlgItem(page, 0x2541))
                         if right > left:
                             return page
                 return None
@@ -469,13 +469,13 @@ def check_entry(root):
             status_link = win32gui.GetDlgItem(sidebar, 0x1010)
             button = win32gui.GetDlgItem(page, 0x2505)
             check_control_heights(page, 0x2505)
-            label = win32gui.GetDlgItem(page, 0x2538)
-            assert text(page, 0x2505) == "Configure…" and text(page, 0x2538) == "Direct connection protection"
+            label = win32gui.GetDlgItem(page, 0x253C)
+            assert text(page, 0x2505) == "Configure…" and text(page, 0x253C) == "Direct connection protection"
             assert win32gui.GetWindowRect(label)[2] <= win32gui.GetWindowRect(button)[0]
-            assert "ProxyLane.DirectGuard" in text(page, 0x2539)
+            assert "ProxyLane.DirectGuard" in text(page, 0x253D)
             rect = lambda control: win32gui.GetWindowRect(win32gui.GetDlgItem(page, control))
-            for above, divider, below in ((0x2522, 0x253A, 0x2526), (0x2535, 0x253B, 0x2538),
-                                          (0x2539, 0x253C, 1063)):
+            for above, divider, below in ((0x2522, 0x253E, 0x2526), (0x2535, 0x253F, 0x2538),
+                                          (0x2539, 0x2540, 0x253C), (0x253D, 0x2541, 0x2561)):
                 line = rect(divider)
                 assert rect(above)[3] < line[1] < line[3] < rect(below)[1]
                 assert line[0] == rect(below)[0] and line[2] >= rect(below)[2]

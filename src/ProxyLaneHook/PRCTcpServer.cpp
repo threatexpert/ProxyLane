@@ -270,7 +270,8 @@ void CPRCTcpServer::OnAccept(int nErrorCode)
 	}
 
 	IProxyLog::ConnectionStage stage = IProxyLog::STAGE_ALLOCATE;
-	if(!m_pProxyTaskMgr->OnNewTask(sClient, &PRCC, &pisetting, stage,
+	bool deferredRoute = false;
+	if(!m_pProxyTaskMgr->OnNewTask(sClient, &PRCC, &pisetting, stage, deferredRoute,
 		chain.empty() ? NULL : &chain))
 	{
 		const DWORD error = WSAGetLastError();
@@ -279,12 +280,7 @@ void CPRCTcpServer::OnAccept(int nErrorCode)
 		return;
 	}
 
-	LogNewProxyTask(&PRCC);
-
-	LogConnectionEvent(pisetting.GetProxyType() == PROXYTYPE_NOPROXY
-		? IProxyLog::ROUTE_DIRECT : IProxyLog::ROUTE_PROXY, &PRCC, ppszName);
-	LogDnsRedirect(&PRCC, ppszName);
-
+	if (!deferredRoute) LogTcpRoute(&PRCC, pisetting, ppszName);
 
 }
 

@@ -18,7 +18,8 @@ namespace AdminHelperProtocol
 	{
 		OpAttachUiAccess = 1,
 		OpNpcapConfigure = 2,
-		OpNpcapDeliver = 3
+		OpNpcapDeliver = 3,
+		OpPing = 4
 	};
 
 #pragma pack(push, 1)
@@ -66,6 +67,15 @@ namespace AdminHelperProtocol
 		DWORD delivered;
 		DWORD status;
 		char detail[MaxDetailBytes];
+
+		NpcapDelivery Result() const
+		{
+			if (!delivered) return NpcapDelivery::Fallback;
+			// A short adapter write consumes the packet but reports a failed
+			// adapter. It must neither count as success nor use the fallback.
+			return status == static_cast<DWORD>(NpcapStatus::Ready)
+				? NpcapDelivery::Delivered : NpcapDelivery::Unconfirmed;
+		}
 	};
 #pragma pack(pop)
 
@@ -131,6 +141,14 @@ namespace AdminHelperProtocol
 		bool currentProcessElevated)
 	{
 		return !currentProcessElevated && (userEnabled || directGuardEnabled);
+	}
+
+	// The directory monitor is hosted out of process even when the GUI
+	// already has administrator rights. Only explicit actions retry a decline.
+	inline bool ShouldStartBackend(bool helperRequested, bool guardEnabled,
+		bool running, bool declined, bool explicitRetry)
+	{
+		return !running && (helperRequested || guardEnabled) && (!declined || explicitRetry);
 	}
 
 	inline std::wstring PipeNameFromGroupName(const std::wstring& groupEventName)

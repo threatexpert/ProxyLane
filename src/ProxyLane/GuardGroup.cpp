@@ -131,7 +131,7 @@ void GroupClient::RequestManager(HANDLE launched)
     SetEvent(show);
 }
 
-void GroupClient::Request(bool edit, const std::function<HANDLE()> &launch)
+void GroupClient::Request(bool edit, const std::function<HANDLE()> &launch, bool explicitRetry)
 {
     if (Ready())
     {
@@ -159,6 +159,9 @@ void GroupClient::Request(bool edit, const std::function<HANDLE()> &launch)
         return;
     }
     waiting = waitingEdit = false;
+    // Another window can cancel after the caller reads status but before
+    // this window acquires the startup ticket.
+    if (!edit && !explicitRetry && Declined()) return;
     ResetEvent(declined);
     ticket.Attach(claim.Detach());
     try

@@ -11,6 +11,7 @@
 #include "AsyncSnapshot.h"
 #include "StoreLaunchLog.h"
 #include "HookedChildWatch.h"
+#include "AdminHelperIo.h"
 #include "AutomationProcessWait.h"
 #include <list>
 #include <map>
@@ -25,6 +26,7 @@ struct AutomationOptions;
 #define WM_SHELL_HELPER_CHILD (WM_APP + 206)
 #define WM_STORE_LAUNCH_EVENT (WM_APP + 207)
 #define WM_HOOKED_CHILD_BURST (WM_APP + 208)
+#define WM_HELPER_REPLY (WM_APP + 209)
 
 #define WM_WINDOW_FINDER_CANCEL   (WM_APP + 204)
 
@@ -227,6 +229,21 @@ private:
 	std::set<std::pair<DWORD, ULONGLONG> > m_hookedChildAttempted;
 	std::map<std::pair<DWORD, ULONGLONG>, DWORD> m_hookedChildObserved;
 	HookedChildWatch::ElevationDebounce m_elevatedChildDeclined;
+	struct DeniedChildTarget
+	{
+		HookedChildWatch::Candidate candidate;
+		std::wstring path;
+	};
+	struct HelperRequest
+	{
+		DeniedChildTarget target;
+		std::string pipeName;
+		AdminHelperIo::AttachReply reply;
+	};
+	std::list<HelperRequest> m_helperRequests;
+	void CollectHelperReplies(const char* pipeName, std::vector<DeniedChildTarget>& deniedTargets);
+	afx_msg LRESULT OnHelperReply(WPARAM, LPARAM);
+	void HandleDeniedChildren(const char* pipeName, const std::vector<DeniedChildTarget>& deniedTargets);
 	void ScheduleHookedChildWatch(DWORD intervalMs);
 	void CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingSnapshot = NULL);
 	std::vector<BrowserLaunchWatch::Observation> m_browserLaunches;
@@ -291,6 +308,7 @@ public:
 
 	void OnPageActivated();
 	void OnProxyStateChanged(BOOL running);
+	void CheckHelperReplies();
 	int UpdatePslist(BOOL bRefresh);
 	BOOL ProxyProcess(DWORD dwPid);
 	BOOL GetRunningHookedProcesses(std::vector<_myPROCESSINFO>& processes);

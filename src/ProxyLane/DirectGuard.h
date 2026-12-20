@@ -16,6 +16,6 @@ void SetRunning(bool running);
 bool RetryPending(bool &edit);
 Status Read();
 bool HelperPipeName(std::wstring &pipeName);
-void Open(HWND owner, bool startup);
+void Open(HWND owner, bool startup, bool explicitRetry = false);
 void SuggestLogon(HWND owner, const CString &runningProfile);
 } // namespace DirectGuard

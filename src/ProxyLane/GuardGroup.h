@@ -40,7 +40,7 @@ public:
     bool Monitoring() const { return group.Signaled(L"Monitoring"); }
     bool Declined() const { return declined && WaitForSingleObject(declined, 0) == WAIT_OBJECT_0; }
     Text GroupEventName(LPCWSTR kind) const { return group.Name(kind); }
-    void Request(bool edit, const std::function<HANDLE()> &launch);
+    void Request(bool edit, const std::function<HANDLE()> &launch, bool explicitRetry = false);
     bool Retry(bool &edit);
 };
 

@@ -922,16 +922,22 @@ BOOL CUdpProxyTask::DeliverServerDatagram(UdpRoute& route,const char* data,int l
 		application.SetIP(application.IsIPv6() ? "::1" : "127.0.0.1");
 	if (matched && m_udpUnconnected && route.hasApplicationEndpoint &&
 		application.GetPort() == route.client.srcAddr.GetPort() &&
-		(route.client.srcAddr.IsAny() || route.client.srcAddr.SameAddress(application)) &&
-		m_pTaskmgr->m_pPRC->m_pGlobalProxy->UdpReplies().Deliver(route.client.dstAddr, application, data, length))
+		(route.client.srcAddr.IsAny() || route.client.srcAddr.SameAddress(application)))
 	{
-		if (!route.npcapReplyLogged)
+		const auto result = m_pTaskmgr->m_pPRC->m_pGlobalProxy->UdpReplies().Deliver(
+			route.client.dstAddr, application, data, length);
+		// A lost acknowledgement is not proof the helper didn't deliver.
+		if (result == NpcapDelivery::Unconfirmed) return TRUE;
+		if (result == NpcapDelivery::Delivered)
 		{
-			route.npcapReplyLogged = true;
-			LogUdpNpcapReply(m_pTaskmgr->m_pPRC, &route.client);
+			if (!route.npcapReplyLogged)
+			{
+				route.npcapReplyLogged = true;
+				LogUdpNpcapReply(m_pTaskmgr->m_pPRC, &route.client);
+			}
+			m_pTaskmgr->m_pPRC->RecordTraffic(true, length);
+			return TRUE;
 		}
-		m_pTaskmgr->m_pPRC->RecordTraffic(true, length);
-		return TRUE;
 	}
 	int sent = selected->peer->SendTo(data, length, &application,
 		application.Size());

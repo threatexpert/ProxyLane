@@ -5,6 +5,8 @@
 #include <string>
 #include "AdminHelperProtocol.h"
 
+namespace AdminHelperIo { class AttachReply; }
+
 namespace Guard
 {
 	class Group;
@@ -14,21 +16,21 @@ namespace AdminHelper
 {
 	// User-selected preference persisted in ProxyLane.ini ([options] AdminHelperEnabled).
 	bool UserEnabled();
+	bool Available();
 	bool SetUserEnabled(bool enabled);
 
 	// Effective auto-start decision: true when PL is non-elevated and either
 	// the user enabled Admin Helper or DirectGuard is enabled.
 	bool ShouldAutoStart(bool directGuardEnabled);
 
-	// Client API used by the non-elevated GUI host.
-	// Returns true when the helper handled the request (win32Error holds the result:
-	// ERROR_SUCCESS if attached, ERROR_ACCESS_DENIED if rejected by UIAccess policy).
-	// Returns false when the helper is unavailable/disconnected (caller should fall back).
-	bool TryAttachUiAccess(DWORD targetPid, ULONGLONG targetCreationTime, LPCSTR prcPipeName, DWORD& win32Error,
-		char* detail = nullptr, size_t detailCapacity = 0);
+	// False means the request was never submitted. After submission only
+	// an explicit failure reply permits fallback to the usual UAC path.
+	bool TryAttachUiAccess(DWORD targetPid, ULONGLONG targetCreationTime, LPCSTR prcPipeName,
+		AdminHelperIo::AttachReply& reply);
 
 	// Returns a process-lifetime Npcap relay backed by the elevated helper.
 	INpcapUdpRelay* NpcapRelay();
+	bool RelayRetryDue();
 
 	// Closes any active client pipe connection (e.g. on shutdown or config switch).
 	void DisconnectClient();

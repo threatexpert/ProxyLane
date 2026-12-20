@@ -1450,6 +1450,7 @@ BEGIN_MESSAGE_MAP(CPage3, CModernDialog)
 	ON_MESSAGE(WM_SHELL_HELPER_CHILD, &CPage3::OnShellHelperChildMessage)
 	ON_MESSAGE(WM_STORE_LAUNCH_EVENT, &CPage3::OnStoreLaunchEvent)
 	ON_MESSAGE(WM_HOOKED_CHILD_BURST, &CPage3::OnHookedChildBurst)
+	ON_MESSAGE(WM_HELPER_REPLY, &CPage3::OnHelperReply)
 	ON_MESSAGE(ProcessListAccessibility::ChangedMessage, &CPage3::OnProcessAccessibilityChanged)
 	ON_MESSAGE(ProcessListAccessibility::RequestMessage, &CPage3::OnProcessAccessibilityRequest)
 	ON_WM_SIZE()
@@ -2897,6 +2898,7 @@ void CPage3::OnShowWindow(BOOL show, UINT status)
 
 void CPage3::OnDestroy()
 {
+	m_helperRequests.clear();
 	KillTimer(TIMER_STORE_LAUNCH);
 	KillTimer(TIMER_HOOKED_CHILD_WATCH);
 	m_storeLaunchLog.ClearNotifyWindow();
@@ -4160,6 +4162,7 @@ void CPage3::ScheduleHookedChildWatch(DWORD intervalMs)
 
 void CPage3::OnProxyStateChanged(BOOL running)
 {
+	m_helperRequests.clear();
 	m_hookedChildAttempted.clear();
 	m_hookedChildObserved.clear();
 	m_elevatedChildDeclined.Reset();
@@ -4306,11 +4309,6 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 		return;
 	}
 
-	struct DeniedChildTarget
-	{
-		HookedChildWatch::Candidate candidate;
-		std::wstring path;
-	};
 	std::vector<DeniedChildTarget> deniedTargets;
 	const BOOL canElevate = IsVistaOrLater() && !ProxyLaneIsCurrentProcessElevated();
 
@@ -4382,39 +4380,22 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 			}
 			else
 			{
-				DWORD helperError = ERROR_GEN_FAILURE;
-				char helperDetail[128] = {};
-				if (AdminHelper::TryAttachUiAccess(target.pid, target.creationTime, pipeName, helperError,
-					helperDetail, sizeof(helperDetail)))
+				m_helperRequests.emplace_back();
+				HelperRequest& request = m_helperRequests.back();
+				if (AdminHelper::TryAttachUiAccess(target.pid, target.creationTime, pipeName, request.reply))
 				{
-					if (helperError == ERROR_SUCCESS)
-					{
-						if (m_processRegistry)
-							m_processRegistry->MarkLateAttached(target.pid, target.creationTime);
-						if (g_MainTab)
-						{
-							CString line;
-							line.Format(L"[Child] %s (%lu) \x00b7 auto-attached via admin helper (parent=%lu)\r\n",
-								target.name.c_str(), target.pid, target.parentPid);
-							g_MainTab->AddLogText(0, line);
-						}
-						continue;
-					}
-					if (helperError == ERROR_NOT_FOUND)
-						continue;
-					if (g_MainTab)
-					{
-						CString line;
-						line.Format(L"[Child] %s (%lu) \x00b7 admin helper declined attach (error=%lu, detail=%hs); falling back to UAC\r\n",
-							target.name.c_str(), target.pid, helperError, helperDetail[0] ? helperDetail : "none");
-						g_MainTab->AddLogText(0, line);
-					}
+					request.target.candidate = target;
+					request.target.path = imagePath;
+					request.pipeName = pipeName;
+					CollectHelperReplies(pipeName, deniedTargets);
+					continue;
 				}
-				else if (g_MainTab && DirectGuard::Read().running)
+				m_helperRequests.pop_back();
+				if (g_MainTab && DirectGuard::Read().running)
 				{
 					CString line;
-					line.Format(L"[Child] %s (%lu) \x00b7 admin helper call unavailable (detail=%hs); falling back to UAC\r\n",
-						target.name.c_str(), target.pid, helperDetail[0] ? helperDetail : "none");
+					line.Format(L"[Child] %s (%lu) admin helper unavailable, falling back to UAC.\r\n",
+						target.name.c_str(), target.pid);
 					g_MainTab->AddLogText(0, line);
 				}
 				DeniedChildTarget denied;
@@ -4435,6 +4416,84 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 		}
 	}
 
+	HandleDeniedChildren(pipeName, deniedTargets);
+
+	if (g_MainTab && g_MainTab->IsProxyRunning())
+		ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(GetTickCount(), m_childWatchBurstUntil, minPendingDelayMs));
+	else
+		ScheduleHookedChildWatch(0);
+}
+
+static VOID CALLBACK NotifyHelperReply(PVOID window, BOOLEAN)
+{
+	::PostMessageW(static_cast<HWND>(window), WM_HELPER_REPLY, 0, 0);
+}
+
+LRESULT CPage3::OnHelperReply(WPARAM, LPARAM)
+{
+	CheckHelperReplies();
+	return 0;
+}
+
+void CPage3::CollectHelperReplies(const char* pipeName, std::vector<DeniedChildTarget>& deniedTargets)
+{
+	for (auto it = m_helperRequests.begin(); it != m_helperRequests.end(); )
+	{
+		if (it->pipeName != pipeName) { it = m_helperRequests.erase(it); continue; }
+		const auto state = it->reply.Poll();
+		if (state == AdminHelperIo::AttachReply::Pending)
+		{
+			it->reply.Watch(NotifyHelperReply, GetSafeHwnd());
+			++it;
+			continue;
+		}
+
+		const auto& target = it->target.candidate;
+		const auto& result = it->reply.value;
+		CString line;
+		if (state == AdminHelperIo::AttachReply::Lost)
+		{
+			line.Format(L"[Child] %s (%lu) helper disconnected before confirmation, skipping duplicate request.\r\n",
+				target.name.c_str(), target.pid);
+		}
+		else if (result.win32Error == ERROR_SUCCESS)
+		{
+			if (m_processRegistry) m_processRegistry->MarkLateAttached(target.pid, target.creationTime);
+			line.Format(L"[Child] %s (%lu) auto-attached via admin helper (parent=%lu)\r\n",
+				target.name.c_str(), target.pid, target.parentPid);
+		}
+		else if (result.win32Error != ERROR_NOT_FOUND &&
+			!m_elevatedChildDeclined.IsDeclined(it->target.path, target.name) &&
+			StoreLaunchTargetAlive(target.pid, target.creationTime))
+		{
+			line.Format(L"[Child] %s (%lu) admin helper declined attach (error=%lu, detail=%hs), falling back to UAC.\r\n",
+				target.name.c_str(), target.pid, result.win32Error, result.detail);
+			deniedTargets.push_back(it->target);
+		}
+		it = m_helperRequests.erase(it);
+		if (g_MainTab && !line.IsEmpty()) g_MainTab->AddLogText(0, line);
+	}
+}
+
+void CPage3::CheckHelperReplies()
+{
+	if (m_helperRequests.empty() || m_processingHookedChildren || m_terminating) return;
+	m_processingHookedChildren = true;
+	struct Reset { bool& flag; ~Reset() { flag = false; } } reset{ m_processingHookedChildren };
+	char pipeName[MAX_PATH] = {};
+	IProxyReceptionCentre* prc = g_GlobalProxy ? g_GlobalProxy->GetPRCInstance() : nullptr;
+	if (!prc || !g_MainTab || !g_MainTab->IsProxyRunning() || !prc->GetPRCPipeName(pipeName, MAX_PATH))
+	{
+		m_helperRequests.clear();
+		return;
+	}
+	std::vector<DeniedChildTarget> deniedTargets;
+	CollectHelperReplies(pipeName, deniedTargets);
+	HandleDeniedChildren(pipeName, deniedTargets);
+}
+
+void CPage3::HandleDeniedChildren(const char* pipeName, const std::vector<DeniedChildTarget>& deniedTargets)
+{
 	if (!deniedTargets.empty() && g_MainTab && g_MainTab->IsProxyRunning())
 	{
 		for (size_t offset = 0; offset < deniedTargets.size(); offset += PROXYLANE_ELEVATED_ATTACH_MAX_TARGETS)
@@ -4497,11 +4556,6 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 			}
 		}
 	}
-
-	if (g_MainTab && g_MainTab->IsProxyRunning())
-		ScheduleHookedChildWatch(HookedChildWatch::NextIntervalMs(GetTickCount(), m_childWatchBurstUntil, minPendingDelayMs));
-	else
-		ScheduleHookedChildWatch(0);
 }
 
 void CPage3::OnTimer(UINT_PTR nIDEvent)

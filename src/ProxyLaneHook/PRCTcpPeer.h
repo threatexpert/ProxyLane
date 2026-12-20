@@ -7,6 +7,7 @@
 #include "ProxyModule.h"
 #include "ProxyChainLayers.h"
 #include "TimeoutMonitor.h"
+#include "TlsSniSniffer.h"
 
 class CTcpProxyTask;
 class CProxyDataHandle;
@@ -15,6 +16,8 @@ class CPRCTcpPeer
 	: public CAsyncSocketEx
 {
 	friend class CMitmBridge;
+	friend class CTcpProxyTask;
+	TlsSniSniffer::ClientPrefix m_prefix;
 
 #define MAXTCPBUFSIZE 1024*4
 
@@ -23,8 +26,9 @@ public:
 	~CPRCTcpPeer(void);
 
 	BOOL ConnectProxy(LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo,
-	IProxyLog::ConnectionStage& stage, const ProxyChain *lpChain = NULL);
+	IProxyLog::ConnectionStage& stage, const ProxyChain *lpChain = NULL, bool nameFromSni = false);
 
+	int Receive(void* buffer, int size, int flags = 0) override;
 	void OnReceive(int nErrorCode);
 	void OnSend(int nErrorCode);
 	void OnConnect(int nErrorCode);

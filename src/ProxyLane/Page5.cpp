@@ -255,6 +255,8 @@ void CPage5::RefreshAdminHelper()
         detailKey = L"admin_helper.unsupported";
     } else if (alreadyElevated) {
         detailKey = L"admin_helper.already_elevated";
+    } else if (effectiveEnabled && guard.running && !AdminHelper::Available()) {
+        detailKey = L"admin_helper.unavailable";
     } else if (lockedByGuard) {
         if (guard.running) {
             detailKey = L"admin_helper.locked_running";
@@ -301,7 +303,7 @@ void CPage5::OnAdminHelperClick()
         return;
     }
     if (enable) {
-        DirectGuard::Open(GetSafeHwnd(), true);
+        DirectGuard::Open(GetSafeHwnd(), true, true);
     } else {
         AdminHelper::DisconnectClient();
     }
@@ -311,9 +313,16 @@ void CPage5::OnAdminHelperClick()
 
 void CPage5::OnAdminHelperAuthorize()
 {
-    DirectGuard::Open(GetSafeHwnd(), true);
+    DirectGuard::Open(GetSafeHwnd(), true, true);
     RefreshAdminHelper();
     RefreshNpcap();
+}
+
+// The settings page owns this reference before the first profile starts
+// and across stop/start. g_GlobalProxy only exists while a profile runs.
+void CPage5::SetNpcapRelay(INpcapUdpRelay* relay)
+{
+    if (m_npcapProxy) m_npcapProxy->SetNpcapRelay(relay);
 }
 
 void CPage5::RefreshNpcap(NpcapAction action)
@@ -329,6 +338,7 @@ void CPage5::RefreshNpcap(NpcapAction action)
         g_MainTab->GetPage1()->SetUdpNpcapWarning(status != NpcapStatus::Ready);
     LPCTSTR key = L"npcap.failed";
     switch (status) {
+    case NpcapStatus::RelayUnavailable: key = L"npcap.reconnecting"; break;
     case NpcapStatus::Unsupported: key = L"npcap.unsupported"; break;
     case NpcapStatus::Missing: key = L"npcap.missing"; break;
     case NpcapStatus::Ready:

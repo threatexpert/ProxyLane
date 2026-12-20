@@ -216,6 +216,11 @@ NpcapStatus CNpcapUdpReplies::Configure(NpcapAction action, char* detail, size_t
                 if (detail && capacity) strncpy_s(detail, capacity, "", _TRUNCATE);
                 return m_status;
             }
+            if (relayStatus == NpcapStatus::RelayUnavailable && !interactive && !m_adapter) {
+                Close();
+                if (detail && capacity) detail[0] = 0;
+                return m_status = relayStatus;
+            }
             if (relayDetail[0]) m_error = relayDetail;
         }
         InterlockedExchange(&m_usingRelay, 0);
@@ -231,43 +236,45 @@ NpcapStatus CNpcapUdpReplies::Configure(NpcapAction action, char* detail, size_t
 bool CNpcapUdpReplies::DeliverWithStatus(const _SockAddr& source, const _SockAddr& application, const char* data, int length,
     NpcapStatus* outStatus, char* detail, size_t capacity)
 {
-    const bool ok = Deliver(source, application, data, length);
+    const auto result = Deliver(source, application, data, length);
     Guard guard(m_lock);
     if (outStatus) *outStatus = m_status;
     if (detail && capacity) strncpy_s(detail, capacity, m_error, _TRUNCATE);
-    return ok;
+    // The helper host has a local adapter. A short write must not be replayed.
+    return result != NpcapDelivery::Fallback;
 }
 
-bool CNpcapUdpReplies::Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length)
+NpcapDelivery CNpcapUdpReplies::Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length)
 {
     // The reply keeps the family of the route: IPv4 (also for dual-stack sockets,
     // which receive it as an IPv4-mapped source) or IPv6.
     const bool v6 = source.IsIPv6();
     if (!m_enabled || length < 0 || length > (v6 ? 65527 : 65507) ||
-        application.sa_family != source.sa_family) return false;
+        application.sa_family != source.sa_family) return NpcapDelivery::Fallback;
     if (v6 ? !IsInjectableIPv6(source) :
         (!source.IsIPv4() || !source.GetPort() || source.IsAny() || (ntohl(source.GetdwIP()) >> 24) >= 224))
-        return false;
+        return NpcapDelivery::Fallback;
     Guard guard(m_lock);
     if (m_usingRelay && m_relay) {
         NpcapStatus relayStatus = NpcapStatus::Ready;
         char relayDetail[256] = {};
-        if (m_relay->Deliver(source, application, data, length, &relayStatus, relayDetail, sizeof(relayDetail)))
-            return true;
+        const auto result = m_relay->Deliver(source, application, data, length,
+            &relayStatus, relayDetail, sizeof(relayDetail));
+        if (result == NpcapDelivery::Delivered) return result;
         m_error = relayDetail;
         if (relayStatus != NpcapStatus::Ready) {
             m_status = relayStatus;
             InterlockedExchange(&m_usingRelay, 0);
             InterlockedExchange(&m_enabled, 0);
         }
-        return false;
+        return result;
     }
-    if (!m_adapter || !m_enabled) return false;
+    if (!m_adapter || !m_enabled) return NpcapDelivery::Fallback;
     const size_t header = v6 ? 40 : 20;
     try {
-        if (!IsLocalUnicast(application)) return false;
+        if (!IsLocalUnicast(application)) return NpcapDelivery::Fallback;
         m_frame.resize(4 + header + 8 + length);
-    } catch (const std::bad_alloc&) { return false; }
+    } catch (const std::bad_alloc&) { return NpcapDelivery::Fallback; }
     // DLT_NULL uses a native-endian address family; IP and UDP use network order.
     DWORD family = v6 ? kNullFamilyIPv6 : AF_INET;
     memcpy(m_frame.data(), &family, sizeof(family));
@@ -298,11 +305,11 @@ bool CNpcapUdpReplies::Deliver(const _SockAddr& source, const _SockAddr& applica
     Put16(udp + 6, check ? check : 0xffff);
     SetLastError(ERROR_SUCCESS);
     int sent = m_inject(m_adapter, m_frame.data(), m_frame.size());
-    if (sent == (int)m_frame.size()) return true;
+    if (sent == (int)m_frame.size()) return NpcapDelivery::Delivered;
     DWORD code = GetLastError();
     m_error.Format("pcap_inject returned %d / Windows %lu: %s", sent, code, m_geterr(m_adapter));
     m_status = sent == -8 || code == ERROR_ACCESS_DENIED ? NpcapStatus::Denied : NpcapStatus::Failed;
     Close();
     // A nonnegative short write has ambiguous delivery; never send it twice.
-    return sent >= 0;
+    return sent >= 0 ? NpcapDelivery::Unconfirmed : NpcapDelivery::Fallback;
 }

@@ -113,7 +113,7 @@ CProxyTCPTaskMgr::~CProxyTCPTaskMgr(void)
 
 
 BOOL CProxyTCPTaskMgr::OnNewTask(SOCKET sClient, LPPRCClient lpPRCClient, LPProxyInfo lpProxyInfo,
-	IProxyLog::ConnectionStage& stage, const ProxyChain *lpChain)
+	IProxyLog::ConnectionStage& stage, bool& deferredRoute, const ProxyChain *lpChain)
 {
 	stage = IProxyLog::STAGE_ALLOCATE;
 	CTcpProxyTask *pTask = new CTcpProxyTask(this);
@@ -132,6 +132,7 @@ BOOL CProxyTCPTaskMgr::OnNewTask(SOCKET sClient, LPPRCClient lpPRCClient, LPProx
 	}
 
 	CTSList<CTcpProxyTask*>::critical lc = m_tasklist;
+	deferredRoute = pTask->m_sniffingSni;
 	OnAddTask(lpPRCClient, lpProxyInfo);
 	if(m_tasklist.size() == 0)
 	{

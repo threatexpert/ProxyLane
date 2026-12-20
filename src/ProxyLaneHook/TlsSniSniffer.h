@@ -4,8 +4,7 @@
 
 namespace TlsSniSniffer
 {
-	const size_t MaxPeekBytes = 4096;
-	const DWORD RetryIntervalMs = 25;
+	const size_t MaxHelloBytes = 4096;
 	const DWORD TimeoutMs = 200;
 
 	enum ParseResult
@@ -53,6 +52,15 @@ namespace TlsSniSniffer
 			return true;
 		}
 		return false;
+	}
+
+	// SNI is a routing hint. A direct rule must preserve the application's
+	// selected endpoint. Genuine name-based requests (including FakeIP) keep
+	// their existing resolution behavior.
+	inline bool ConnectByName(PRCClient& client, ProxyInfo& proxy, bool nameFromSni)
+	{
+		return client.IsDNValid() && !client.HasProxyDestination() &&
+			(!nameFromSni || proxy.GetProxyType() != PROXYTYPE_NOPROXY);
 	}
 
 	inline bool ShouldSniff(
@@ -187,7 +195,7 @@ namespace TlsSniSniffer
 		if (availEnd < helloEnd)
 		{
 			// Wait for the full ClientHello so an ECH extension near the end cannot be missed.
-			return (recordEnd <= MaxPeekBytes) ? PARSE_NEED_MORE : PARSE_INVALID;
+			return (recordEnd <= MaxHelloBytes) ? PARSE_NEED_MORE : PARSE_INVALID;
 		}
 
 		// ClientHello: Version(2) + Random(32)
@@ -291,4 +299,53 @@ namespace TlsSniSniffer
 		sniOut.swap(candidateHost);
 		return PARSE_FOUND;
 	}
+
+	// Consume a bounded prefix exactly once. Leaving an incomplete TLS header
+	// in Winsock's queue would re-arm FD_READ on the same bytes indefinitely.
+	class ClientPrefix
+	{
+		std::string bytes;
+		size_t offset = 0;
+		bool eof = false;
+	public:
+		enum Result { Waiting, Finished, Failed };
+		Result Read(SOCKET socket, bool finish, std::string& host)
+		{
+			host.clear();
+			char block[MaxHelloBytes];
+			const int count = ::recv(socket, block, static_cast<int>(MaxHelloBytes - bytes.size()), 0);
+			if (count < 0)
+			{
+				if (WSAGetLastError() != WSAEWOULDBLOCK) return Failed;
+				return finish ? Finished : Waiting;
+			}
+			if (!count)
+			{
+				eof = true;
+				return Finished;
+			}
+			bytes.append(block, count);
+			const auto result = ParseClientHello(reinterpret_cast<const BYTE*>(bytes.data()), bytes.size(), host);
+			return !finish && result == PARSE_NEED_MORE && bytes.size() < MaxHelloBytes ? Waiting : Finished;
+		}
+
+		bool Pending() const { return offset < bytes.size() || eof; }
+		int Replay(void* buffer, int size, int flags)
+		{
+			const size_t left = bytes.size() - offset;
+			if (!left || size <= 0) return 0;
+			const size_t n = left < static_cast<size_t>(size) ? left : static_cast<size_t>(size);
+			memcpy(buffer, bytes.data() + offset, n);
+			if (!(flags & MSG_PEEK))
+			{
+				offset += n;
+				if (offset == bytes.size())
+				{
+					std::string().swap(bytes);
+					offset = 0;
+				}
+			}
+			return static_cast<int>(n);
+		}
+	};
 }

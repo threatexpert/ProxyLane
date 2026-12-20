@@ -159,6 +159,7 @@
     <ClInclude Include="ClipboardText.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="AdminHelper.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="AdminHelperProtocol.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="AdminHelperIo.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="DirectGuard.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="GuardGroup.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="GuardPolicy.h"><Filter>头文件</Filter></ClInclude>

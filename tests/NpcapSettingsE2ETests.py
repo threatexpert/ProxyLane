@@ -17,7 +17,7 @@ from LogonStartupE2ETests import navigate
 ROOT = Path(__file__).resolve().parents[1]
 OLD_SWITCH = 0x2560
 TITLE, STATUS, AUTHORIZE, WEBSITE = 0x2561, 0x2563, 0x2564, 0x2565
-GUARD_DIVIDER, NPCAP_DIVIDER, LANGUAGE_COMBO = 0x253C, 0x253D, 1064
+GUARD_DIVIDER, NPCAP_DIVIDER, LANGUAGE_COMBO = 0x2541, 0x2542, 1064
 OLD_PREFERENCE = 'RestoreUdpReplySource'
 PROXY_TYPE, HOOK_UDP, HOOK_CHILD, UDP_WARNING = 1001, 1013, 1016, 0x2407
 
@@ -35,7 +35,7 @@ def check_udp_warning(main, settings, status, stale, check_status, expected):
     wait_for(lambda: USER.IsWindowVisible(proxy), 'proxy page shown')
     udp, warning = USER.GetDlgItem(proxy, HOOK_UDP), USER.GetDlgItem(proxy, UDP_WARNING)
     assert USER.IsWindowEnabled(udp), 'a fresh profile can proxy UDP'
-    if expected == 'ready':
+    if expected in ('ready', 'ready_helper'):
         assert not visible_style(warning), 'Npcap is ready; no UDP warning'
         return
     assert USER.IsWindowVisible(warning), 'Npcap is unavailable; UDP warning shown'
@@ -66,12 +66,16 @@ def check_udp_warning(main, settings, status, stale, check_status, expected):
 
 def check_settings(folder, expected):
     ini = folder / 'ProxyLane.ini'
-    for previous, language in [(None, 'zh-CN'), ('0', 'en-US'), ('1', 'zh-CN')]:
+    # The opt-in AdminOnly case starts a real helper once, without starting a profile.
+    cases = [(None, 'zh-CN')] if expected == 'ready_helper' else [(None, 'zh-CN'), ('0', 'en-US'), ('1', 'zh-CN')]
+    for previous, language in cases:
         strings = json.loads((ROOT / 'src/ProxyLane/locales' / f'{language}.json').read_text(encoding='utf-8'))
         status_text = strings[f'npcap.{expected}']
         if expected == 'missing' and language == 'zh-CN':
             assert status_text == '当前不支持，可能无法正确代理部分 UDP 客户端，建议安装 Npcap。'
         fixture = f'[options]\nlanguage={language}\n'
+        if expected == 'ready_helper':
+            fixture += 'AdminHelperEnabled=1\n'
         if previous is not None:
             fixture += f'[Settings]\n{OLD_PREFERENCE}={previous}\n'
         ini.write_text(fixture, encoding='utf-16')
@@ -89,7 +93,11 @@ def check_settings(folder, expected):
                 else:
                     assert shown == status_text, shown
 
-            wait_for(lambda: text(status), 'startup detection')
+            if expected == 'ready_helper':
+                wait_for(lambda: text(status) == status_text, 'AdminOnly relay before first profile')
+                assert text(USER.GetDlgItem(page, 0x2539)) == strings['admin_helper.running']
+            else:
+                wait_for(lambda: text(status), 'startup detection')
             check_status()
             assert text(USER.GetDlgItem(page, TITLE)) == strings['npcap.title']
             assert not USER.GetDlgItem(page, OLD_SWITCH)
@@ -136,7 +144,8 @@ def check_settings(folder, expected):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--bin', type=Path, default=ROOT / 'bin')
-    parser.add_argument('--expect', choices=['missing', 'ready', 'permission', 'failed', 'denied'], required=True)
+    parser.add_argument('--expect', choices=['missing', 'ready', 'ready_helper', 'permission', 'failed', 'denied'],
+                        required=True, help='ready_helper requires AdminOnly Npcap and prompts for UAC once')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='proxylane-npcap-settings-') as directory:
         folder = Path(directory)

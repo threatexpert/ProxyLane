@@ -429,6 +429,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClInclude Include="ClipboardText.h" />
     <ClInclude Include="AdminHelper.h" />
     <ClInclude Include="AdminHelperProtocol.h" />
+    <ClInclude Include="AdminHelperIo.h" />
     <ClInclude Include="DirectGuard.h" />
     <ClInclude Include="GuardGroup.h" />
     <ClInclude Include="GuardPolicy.h" />

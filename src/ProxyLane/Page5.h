@@ -17,6 +17,7 @@ public:
 	enum { IDD = IDD_Page5 };
 	void RefreshLogonStartup();
 	void RefreshAdminHelper();
+	void SetNpcapRelay(INpcapUdpRelay* relay);
 	void RefreshNpcap(NpcapAction action = NpcapAction::EnableIfAuthorized);
 
 protected:

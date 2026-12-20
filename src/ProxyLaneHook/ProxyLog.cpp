@@ -347,3 +347,11 @@ void LogProxyFailure(CProxyReceptionCentre* receptionCentre, const LPPRCClient c
 		connectingProxy, (DWORD)socketError, CStringW(description));
 	WSASetLastError(savedError);
 }
+
+void LogTcpRoute(LPPRCClient client, ProxyInfo& proxy, LPCWSTR processName)
+{
+	LogNewProxyTask(client);
+	LogConnectionEvent(proxy.GetProxyType() == PROXYTYPE_NOPROXY
+		? IProxyLog::ROUTE_DIRECT : IProxyLog::ROUTE_PROXY, client, processName);
+	LogDnsRedirect(client, processName);
+}

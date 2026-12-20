@@ -79,7 +79,7 @@ protected:
 	HICON m_brandIcon;
     bool m_guardSupported = false;
     CStatusLabel m_guardStatus;
-    bool m_guardWasEnabled = false, m_guardBackendSeen = false;
+    bool m_guardWasEnabled = false, m_guardBackendSeen = false, m_helperDeclined = false;
     void UpdateGuardStatus();
     afx_msg LRESULT OnGuardStartup(WPARAM, LPARAM);
 	CStatusLabel m_sidebarStatus;

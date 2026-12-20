@@ -100,7 +100,7 @@ BOOL CTcpProxyTask::SetTaskInfo(SOCKET sClient, LPPRCClient lpPRCClient, LPProxy
 			int socketbufsize = 1024 * 16;
 			m_pClient->SetSockOpt(SO_SNDBUF, &socketbufsize, sizeof(socketbufsize));
 			m_pClient->SetSockOpt(SO_RCVBUF, &socketbufsize, sizeof(socketbufsize));
-			if (!SetTimer(TIMER_SNIFF_SNI, TlsSniSniffer::RetryIntervalMs))
+			if (!SetTimer(TIMER_SNIFF_SNI, TlsSniSniffer::TimeoutMs))
 			{
 				m_sniffingSni = false;
 				m_pClient->AsyncSelect(FD_CLOSE);
@@ -190,7 +190,7 @@ VOID CTcpProxyTask::EndTask()
 	}
 }
 
-BOOL CTcpProxyTask::BeginUpstream(IProxyLog::ConnectionStage& stage)
+BOOL CTcpProxyTask::BeginUpstream(IProxyLog::ConnectionStage& stage, bool nameFromSni)
 {
     if (DohPolicy::Needed(m_PRCClient, m_ProxyInfo))
     {
@@ -223,99 +223,59 @@ BOOL CTcpProxyTask::BeginUpstream(IProxyLog::ConnectionStage& stage)
     m_pServer->SetSockOpt(SO_RCVBUF, &socketbufsize, sizeof(socketbufsize));
 
     return m_pServer->ConnectProxy(&m_PRCClient, &m_ProxyInfo, stage,
-        m_dohChain.empty() ? NULL : &m_dohChain);
+        m_dohChain.empty() ? NULL : &m_dohChain, nameFromSni);
+}
+
+void CTcpProxyTask::AbortSniff()
+{
+    KillTimer(TIMER_SNIFF_SNI);
+    m_sniffingSni = false;
+    // Do not delete the peer from inside its own socket callback.
+    m_pClient->Close();
+    m_pServer->Close();
+    m_bDeletePending = TRUE;
 }
 
 bool CTcpProxyTask::HandleSniffReceive(CPRCTcpPeer* peer, int error)
 {
-    if (!m_sniffingSni || peer != m_pClient)
-        return false;
-    if (error != 0)
-    {
-        KillTimer(TIMER_SNIFF_SNI);
-        m_sniffingSni = false;
-        EndTask();
-        m_bDeletePending = TRUE;
-        return true;
-    }
-    TrySniffClientHello(false);
+    if (!m_sniffingSni || peer != m_pClient) return false;
+    if (error) AbortSniff();
+    else TrySniffClientHello(GetTickCount() - m_sniffStartTick >= TlsSniSniffer::TimeoutMs);
     return true;
 }
 
 bool CTcpProxyTask::HandleSniffClose(CPRCTcpPeer* peer, int error)
 {
-    UNREFERENCED_PARAMETER(error);
-    if (!m_sniffingSni || peer != m_pClient)
-        return false;
-    KillTimer(TIMER_SNIFF_SNI);
-    m_sniffingSni = false;
-    EndTask();
-    m_bDeletePending = TRUE;
+    if (!m_sniffingSni || peer != m_pClient) return false;
+    // A graceful FIN still allows a response. Drain the prefix and let the
+    // normal peer propagate EOF only after the upstream connection is ready.
+    if (error) AbortSniff();
+    else TrySniffClientHello(true);
     return true;
 }
 
 void CTcpProxyTask::OnTimer(UINT_PTR nIDEvent)
 {
-    if (nIDEvent != TIMER_SNIFF_SNI || !m_sniffingSni)
-        return;
-    const bool timedOut = (GetTickCount() - m_sniffStartTick) >= TlsSniSniffer::TimeoutMs;
-    TrySniffClientHello(timedOut);
+    if (nIDEvent == TIMER_SNIFF_SNI && m_sniffingSni)
+        TrySniffClientHello(true);
 }
 
-void CTcpProxyTask::TrySniffClientHello(bool timedOut)
+void CTcpProxyTask::TrySniffClientHello(bool finish)
 {
-    if (!m_sniffingSni || m_bDeletePending || !m_pClient)
-        return;
-
-    const SOCKET s = m_pClient->GetSocketHandle();
-    if (s == INVALID_SOCKET)
-    {
-        KillTimer(TIMER_SNIFF_SNI);
-        m_sniffingSni = false;
-        EndTask();
-        m_bDeletePending = TRUE;
-        return;
-    }
-
-    BYTE peekBuf[TlsSniSniffer::MaxPeekBytes];
-    const int received = ::recv(s, reinterpret_cast<char*>(peekBuf), static_cast<int>(sizeof(peekBuf)), MSG_PEEK);
-    TlsSniSniffer::ParseResult parseResult = TlsSniSniffer::PARSE_NO_SNI;
+    if (!m_sniffingSni || m_bDeletePending || !m_pClient) return;
     std::string sniffedHost;
-
-    if (received > 0)
+    const auto result = m_pClient->m_prefix.Read(m_pClient->GetSocketHandle(), finish, sniffedHost);
+    if (result == TlsSniSniffer::ClientPrefix::Waiting) return;
+    if (result == TlsSniSniffer::ClientPrefix::Failed || !m_pClient->AsyncSelect(FD_CLOSE))
     {
-        parseResult = TlsSniSniffer::ParseClientHello(peekBuf, static_cast<size_t>(received), sniffedHost);
-        if (parseResult == TlsSniSniffer::PARSE_NEED_MORE && !timedOut)
-            return;
-    }
-    else if (received == 0)
-    {
-        KillTimer(TIMER_SNIFF_SNI);
-        m_sniffingSni = false;
-        EndTask();
-        m_bDeletePending = TRUE;
+        AbortSniff();
         return;
     }
-    else
-    {
-        const int err = WSAGetLastError();
-        if (err == WSAEWOULDBLOCK && !timedOut)
-            return;
-        if (!timedOut)
-        {
-            KillTimer(TIMER_SNIFF_SNI);
-            m_sniffingSni = false;
-            EndTask();
-            m_bDeletePending = TRUE;
-            return;
-        }
-    }
-
     KillTimer(TIMER_SNIFF_SNI);
     m_sniffingSni = false;
-    m_pClient->AsyncSelect(FD_CLOSE);
 
-    if (parseResult == TlsSniSniffer::PARSE_FOUND && !sniffedHost.empty())
+    const CString procName = GetDnsLogProcessName(m_pTaskmgr->m_pPRC, m_PRCClient);
+    if (!sniffedHost.empty())
     {
         char origIp[64] = {};
         if (m_PRCClient.dstAddr.IsIPv4() || m_PRCClient.dstAddr.IsIPv4Mapped())
@@ -338,15 +298,14 @@ void CTcpProxyTask::TrySniffClientHello(bool timedOut)
             memset(&updatedProxy, 0, sizeof(updatedProxy));
             if (!m_pTaskmgr->m_pPRC->GetProxyInfo(&m_PRCClient, &updatedProxy))
             {
-                EndTask();
-                m_bDeletePending = TRUE;
+                LogConnectionEvent(IProxyLog::SETTINGS_FAILED, &m_PRCClient, procName);
+                AbortSniff();
                 return;
             }
             m_ProxyInfo = updatedProxy;
             m_dohChain.clear();
             if (m_ProxyInfo.GetProxyType() != PROXYTYPE_NOPROXY)
                 m_pTaskmgr->m_pPRC->GetProxyChain(&m_PRCClient, m_dohChain);
-            const CString procName = GetDnsLogProcessName(m_pTaskmgr->m_pPRC, m_PRCClient);
             PrintText(_T("[Proxy] %s (%lu) : TCP %hs:%u -> SNI %hs (late-attached)\r\n"),
                 static_cast<LPCTSTR>(procName),
                 m_PRCClient.dwPid,
@@ -357,11 +316,13 @@ void CTcpProxyTask::TrySniffClientHello(bool timedOut)
     }
 
     IProxyLog::ConnectionStage stage = IProxyLog::STAGE_CONNECT;
-    if (!BeginUpstream(stage))
+    if (!BeginUpstream(stage, !sniffedHost.empty()))
     {
-        EndTask();
-        m_bDeletePending = TRUE;
+        LogConnectionFailure(&m_PRCClient, procName, stage, WSAGetLastError());
+        AbortSniff();
+        return;
     }
+    LogTcpRoute(&m_PRCClient, m_ProxyInfo, procName);
 }
 
 BOOL CTcpProxyTask::ConnectResolved() {

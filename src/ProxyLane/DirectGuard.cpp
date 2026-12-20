@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "DirectGuard.h"
 #include "AdminHelper.h"
+#include "../ProxyLaneHook/ElevatedLaunchProtocol.h"
 #include "ConfigStorage.h"
 #include "GuardPolicy.h"
 #include "GuardGroup.h"
@@ -143,7 +144,7 @@ bool DirectGuard::HelperPipeName(std::wstring &pipeName)
     return !pipeName.empty();
 }
 
-void DirectGuard::Open(HWND owner, bool startup)
+void DirectGuard::Open(HWND owner, bool startup, bool explicitRetry)
 {
     if (!Supported())
     {
@@ -152,7 +153,8 @@ void DirectGuard::Open(HWND owner, bool startup)
         return;
     }
     const Status status = Read();
-    if (startup && !AdminHelper::ShouldAutoStart(status.enabled))
+    if (startup && !AdminHelperProtocol::ShouldStartBackend(AdminHelper::ShouldAutoStart(status.enabled),
+        status.enabled, status.running, status.declined, explicitRetry))
         return;
     try
     {
@@ -166,7 +168,7 @@ void DirectGuard::Open(HWND owner, bool startup)
             SHELLEXECUTEINFO shell = {sizeof(shell)};
             shell.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
             shell.hwnd = owner;
-            shell.lpVerb = L"runas";
+            shell.lpVerb = ProxyLaneIsCurrentProcessElevated() ? L"open" : L"runas";
             shell.lpFile = program;
             shell.lpParameters = args;
             shell.lpDirectory = folder;
@@ -175,7 +177,7 @@ void DirectGuard::Open(HWND owner, bool startup)
             const DWORD e = GetLastError();
             if (e != ERROR_CANCELLED) Guard::Win(e);
             return nullptr;
-        });
+        }, explicitRetry);
     }
     catch (const Guard::Error &e) { Error(owner, e.message.c_str()); }
 }
