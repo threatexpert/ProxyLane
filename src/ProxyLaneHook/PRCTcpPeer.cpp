@@ -265,6 +265,7 @@ void CPRCTcpPeer::ClearBuffer()
 
 void CPRCTcpPeer::OnReceive(int nErrorCode)
 {
+	if (m_pNotify->HandleSniffReceive(this, nErrorCode)) return;
 	if (m_pNotify->m_pMitm) { m_pNotify->m_pMitm->OnRead(this, nErrorCode); return; }
 	const int MAX_EVENT_READ_BYTES = MAXTCPBUFSIZE * 16;
 	if(nErrorCode != 0)
@@ -557,6 +558,7 @@ void CPRCTcpPeer::OnConnect(int nErrorCode)
 
 void CPRCTcpPeer::OnClose(int nErrorCode)
 {
+    if (m_pNotify->HandleSniffClose(this, nErrorCode)) return;
     if (!m_bForwardingReady && m_pNotify->RetryDohAddress(this, nErrorCode)) return;
 	if (m_pNotify->m_pMitm && nErrorCode == 0)
 	{

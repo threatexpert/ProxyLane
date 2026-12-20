@@ -54,6 +54,8 @@ public:
 	BOOL UnregisterClient(LPPRCClient lpClientInfo);
 	BOOL GetProxySettingsInfo(LPProxySettingsInfo lpPSI);
 	BOOL GetProxyInfo(LPPRCClient lpClientInfo, LPProxyInfo lpPI);
+	BOOL GetProxyChain(LPPRCClient lpClientInfo, ProxyChain& chain);
+	BOOL IsLateAttachedProcess(DWORD processId, ULONGLONG processCreateTime = 0);
 
 	BOOL GetClientInfo(SOCKET accepted, LPPRCClient lpClientInfo, BOOL bpop=FALSE);
 	BOOL RegisterProcessIdentity(LPHookProcessIdentityInfo identity);

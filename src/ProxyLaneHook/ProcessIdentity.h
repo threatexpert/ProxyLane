@@ -169,6 +169,8 @@ public:
 	// Returns the required entry count; if capacity is too small, writes nothing.
 	// Appended to preserve existing virtual method slots across the DLL boundary.
 	virtual DWORD SnapshotHooked(HookProcessIdentityInfo* identities, DWORD capacity) = 0;
+	virtual void MarkLateAttached(DWORD pid, ULONGLONG creationTime) = 0;
+	virtual BOOL IsLateAttached(DWORD pid, ULONGLONG creationTime) = 0;
 protected:
 	virtual ~IProxyProcessRegistry() {}
 };

@@ -24,6 +24,9 @@ public:
 	VOID OnPeerClosed(CPRCTcpPeer *pPeer);
 	BOOL IsDeletePending() const { return m_bDeletePending || (m_dnsTcp && m_dnsTcp->GetSocketHandle() == INVALID_SOCKET); }
     void OnMessage(UINT, WPARAM, LPARAM, BOOL&) override;
+    void OnTimer(UINT_PTR nIDEvent) override;
+    bool HandleSniffReceive(CPRCTcpPeer* peer, int error);
+    bool HandleSniffClose(CPRCTcpPeer* peer, int error);
     bool RetryDohAddress(CPRCTcpPeer*, int error);
 
 public:
@@ -44,6 +47,11 @@ private:
     std::vector<_SockAddr> m_dohAddresses;
     size_t m_dohAddress = 0;
     bool m_dohRetry = false;
+    static const UINT_PTR TIMER_SNIFF_SNI = 2;
+    bool m_sniffingSni = false;
+    DWORD m_sniffStartTick = 0;
+    BOOL BeginUpstream(IProxyLog::ConnectionStage& stage);
+    void TrySniffClientHello(bool timedOut);
     BOOL ConnectResolved();
     bool m_reconnectSelected = false, m_reconnectPending = false;
 

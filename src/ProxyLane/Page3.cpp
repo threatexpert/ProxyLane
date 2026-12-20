@@ -616,6 +616,11 @@ BOOL HookProcess(DWORD pid, LPCSTR pipeName, ULONGLONG expectedCreationTime = 0)
 			error = ERROR_NOT_FOUND;
 			break;
 		}
+		const ULONGLONG creationTime = expectedCreationTime
+			? expectedCreationTime
+			: ProcessActions::CreationTime(hRemoteProcess);
+		if (creationTime && g_GlobalProxy && g_GlobalProxy->GetProcessRegistry())
+			g_GlobalProxy->GetProcessRegistry()->MarkLateAttached(pid, creationTime);
 		if (!InjectDll(hRemoteProcess, pid, 0, pipeName))
 		{
 			error = GetLastError();
@@ -1209,6 +1214,15 @@ static bool AttachElevatedTargets(
 		_T("\"%s\",ElevatedAttach --request=%s"),
 		static_cast<LPCTSTR>(hookPath),
 		static_cast<LPCTSTR>(encodedRequestWide));
+
+	if (g_GlobalProxy && g_GlobalProxy->GetProcessRegistry())
+	{
+		for (size_t i = 0; i < targets.size(); ++i)
+		{
+			if (targets[i].pid && targets[i].creationTime)
+				g_GlobalProxy->GetProcessRegistry()->MarkLateAttached(targets[i].pid, targets[i].creationTime);
+		}
+	}
 
 	SHELLEXECUTEINFO shellInfo = { 0 };
 	shellInfo.cbSize = sizeof(shellInfo);

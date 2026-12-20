@@ -9,6 +9,9 @@
 #include "PRCTcpPeer.h"
 #include "MitmBridge.h"
 #include "DohPolicy.h"
+#include "TlsSniSniffer.h"
+#include "ProxyReceptionCentre.h"
+#include "InetCompat.h"
 #include "ProxyLog.h"
 
 CTcpProxyTask::CTcpProxyTask(CProxyTCPTaskMgr *pTaskmgr)
@@ -72,32 +75,48 @@ BOOL CTcpProxyTask::SetTaskInfo(SOCKET sClient, LPPRCClient lpPRCClient, LPProxy
 
 		m_PRCClient = *lpPRCClient;
 		m_ProxyInfo = *lpProxyInfo;
+		if (lpChain)
+			m_dohChain = *lpChain;
+		else
+			m_dohChain.clear();
 		m_pClient->SetPartner(m_pServer);
 		m_pServer->SetPartner(m_pClient);
-        if (DohPolicy::Needed(m_PRCClient, m_ProxyInfo)) {
-            if (!m_pClient->Attach(sClient, FD_CLOSE)) break;
-            if (lpChain) m_dohChain = *lpChain;
-            m_doh = CDohQuery::Resolve(m_PRCClient, m_ProxyInfo, lpChain, false, &m_dohLog, {}, m_pTaskmgr->m_pPRC);
-            if (!m_doh->NotifyWhenReady(m_dohWake)) { WSASetLastError(WSAENOBUFS); break; }
-            return TRUE;
-        }
-		if (CMitmBridge::Enabled())
+
+		ProxySettingsInfo psi = {};
+		const bool hasSettings = m_pTaskmgr && m_pTaskmgr->m_pPRC &&
+			m_pTaskmgr->m_pPRC->GetProxySettingsInfo(&psi);
+		const bool lateAttached = hasSettings &&
+			m_pTaskmgr->m_pPRC->IsLateAttachedProcess(m_PRCClient.dwPid, m_PRCClient.processCreateTime);
+		if (hasSettings && TlsSniSniffer::ShouldSniff(m_PRCClient, psi, m_ProxyInfo, lateAttached))
 		{
-			m_pMitm = new CMitmBridge(this);
-			if (!m_pMitm->Initialize())
+			stage = IProxyLog::STAGE_ATTACH;
+			m_sniffingSni = true;
+			m_sniffStartTick = GetTickCount();
+			if (!m_pClient->Attach(sClient, FD_READ | FD_CLOSE))
 			{
-				WSASetLastError(WSAEPROTONOSUPPORT);
+				m_sniffingSni = false;
 				break;
 			}
+			int socketbufsize = 1024 * 16;
+			m_pClient->SetSockOpt(SO_SNDBUF, &socketbufsize, sizeof(socketbufsize));
+			m_pClient->SetSockOpt(SO_RCVBUF, &socketbufsize, sizeof(socketbufsize));
+			if (!SetTimer(TIMER_SNIFF_SNI, TlsSniSniffer::RetryIntervalMs))
+			{
+				m_sniffingSni = false;
+				m_pClient->AsyncSelect(FD_CLOSE);
+				if (!BeginUpstream(stage))
+					break;
+			}
+			return TRUE;
 		}
 
-		else if (CProtocolTap::Enabled()) m_pProtocol = new CProtocolTap(this);
+		if (DohPolicy::Needed(m_PRCClient, m_ProxyInfo)) {
+			if (!m_pClient->Attach(sClient, FD_CLOSE)) break;
+			if (!BeginUpstream(stage)) break;
+			return TRUE;
+		}
 
-		int socketbufsize=1024*16;
-		m_pServer->SetSockOpt(SO_SNDBUF, &socketbufsize,sizeof(socketbufsize));
-		m_pServer->SetSockOpt(SO_RCVBUF, &socketbufsize,sizeof(socketbufsize));
-
-		if(!m_pServer->ConnectProxy(lpPRCClient, lpProxyInfo, stage, lpChain))
+		if (!BeginUpstream(stage))
 			break;
 
 		stage = IProxyLog::STAGE_ATTACH;
@@ -105,6 +124,7 @@ BOOL CTcpProxyTask::SetTaskInfo(SOCKET sClient, LPPRCClient lpPRCClient, LPProxy
 		if(!m_pClient->Attach(sClient, FD_CLOSE))
 			break;
 
+		int socketbufsize = 1024 * 16;
 		m_pClient->SetSockOpt(SO_SNDBUF, &socketbufsize,sizeof(socketbufsize));
 		m_pClient->SetSockOpt(SO_RCVBUF, &socketbufsize,sizeof(socketbufsize));
 
@@ -143,6 +163,11 @@ VOID CTcpProxyTask::OnPeerClosed(CPRCTcpPeer *pPeer)
 
 VOID CTcpProxyTask::EndTask()
 {
+    if (m_sniffingSni)
+    {
+        KillTimer(TIMER_SNIFF_SNI);
+        m_sniffingSni = false;
+    }
     m_dohWake->Cancel();
     m_doh.reset();
     m_dnsTcp.reset();
@@ -163,6 +188,180 @@ VOID CTcpProxyTask::EndTask()
 		delete m_pServer;
 		m_pServer = NULL;
 	}
+}
+
+BOOL CTcpProxyTask::BeginUpstream(IProxyLog::ConnectionStage& stage)
+{
+    if (DohPolicy::Needed(m_PRCClient, m_ProxyInfo))
+    {
+        m_doh = CDohQuery::Resolve(m_PRCClient, m_ProxyInfo,
+            m_dohChain.empty() ? NULL : &m_dohChain, false, &m_dohLog, {}, m_pTaskmgr->m_pPRC);
+        if (!m_doh->NotifyWhenReady(m_dohWake))
+        {
+            WSASetLastError(WSAENOBUFS);
+            return FALSE;
+        }
+        return TRUE;
+    }
+
+    if (CMitmBridge::Enabled())
+    {
+        m_pMitm = new CMitmBridge(this);
+        if (!m_pMitm->Initialize())
+        {
+            WSASetLastError(WSAEPROTONOSUPPORT);
+            return FALSE;
+        }
+    }
+    else if (CProtocolTap::Enabled())
+    {
+        m_pProtocol = new CProtocolTap(this);
+    }
+
+    int socketbufsize = 1024 * 16;
+    m_pServer->SetSockOpt(SO_SNDBUF, &socketbufsize, sizeof(socketbufsize));
+    m_pServer->SetSockOpt(SO_RCVBUF, &socketbufsize, sizeof(socketbufsize));
+
+    return m_pServer->ConnectProxy(&m_PRCClient, &m_ProxyInfo, stage,
+        m_dohChain.empty() ? NULL : &m_dohChain);
+}
+
+bool CTcpProxyTask::HandleSniffReceive(CPRCTcpPeer* peer, int error)
+{
+    if (!m_sniffingSni || peer != m_pClient)
+        return false;
+    if (error != 0)
+    {
+        KillTimer(TIMER_SNIFF_SNI);
+        m_sniffingSni = false;
+        EndTask();
+        m_bDeletePending = TRUE;
+        return true;
+    }
+    TrySniffClientHello(false);
+    return true;
+}
+
+bool CTcpProxyTask::HandleSniffClose(CPRCTcpPeer* peer, int error)
+{
+    UNREFERENCED_PARAMETER(error);
+    if (!m_sniffingSni || peer != m_pClient)
+        return false;
+    KillTimer(TIMER_SNIFF_SNI);
+    m_sniffingSni = false;
+    EndTask();
+    m_bDeletePending = TRUE;
+    return true;
+}
+
+void CTcpProxyTask::OnTimer(UINT_PTR nIDEvent)
+{
+    if (nIDEvent != TIMER_SNIFF_SNI || !m_sniffingSni)
+        return;
+    const bool timedOut = (GetTickCount() - m_sniffStartTick) >= TlsSniSniffer::TimeoutMs;
+    TrySniffClientHello(timedOut);
+}
+
+void CTcpProxyTask::TrySniffClientHello(bool timedOut)
+{
+    if (!m_sniffingSni || m_bDeletePending || !m_pClient)
+        return;
+
+    const SOCKET s = m_pClient->GetSocketHandle();
+    if (s == INVALID_SOCKET)
+    {
+        KillTimer(TIMER_SNIFF_SNI);
+        m_sniffingSni = false;
+        EndTask();
+        m_bDeletePending = TRUE;
+        return;
+    }
+
+    BYTE peekBuf[TlsSniSniffer::MaxPeekBytes];
+    const int received = ::recv(s, reinterpret_cast<char*>(peekBuf), static_cast<int>(sizeof(peekBuf)), MSG_PEEK);
+    TlsSniSniffer::ParseResult parseResult = TlsSniSniffer::PARSE_NO_SNI;
+    std::string sniffedHost;
+
+    if (received > 0)
+    {
+        parseResult = TlsSniSniffer::ParseClientHello(peekBuf, static_cast<size_t>(received), sniffedHost);
+        if (parseResult == TlsSniSniffer::PARSE_NEED_MORE && !timedOut)
+            return;
+    }
+    else if (received == 0)
+    {
+        KillTimer(TIMER_SNIFF_SNI);
+        m_sniffingSni = false;
+        EndTask();
+        m_bDeletePending = TRUE;
+        return;
+    }
+    else
+    {
+        const int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK && !timedOut)
+            return;
+        if (!timedOut)
+        {
+            KillTimer(TIMER_SNIFF_SNI);
+            m_sniffingSni = false;
+            EndTask();
+            m_bDeletePending = TRUE;
+            return;
+        }
+    }
+
+    KillTimer(TIMER_SNIFF_SNI);
+    m_sniffingSni = false;
+    m_pClient->AsyncSelect(FD_CLOSE);
+
+    if (parseResult == TlsSniSniffer::PARSE_FOUND && !sniffedHost.empty())
+    {
+        char origIp[64] = {};
+        if (m_PRCClient.dstAddr.IsIPv4() || m_PRCClient.dstAddr.IsIPv4Mapped())
+        {
+            IN_ADDR v4 = {};
+            v4.S_un.S_addr = m_PRCClient.dstAddr.GetdwIP();
+            ProxyInetNtopA(AF_INET, &v4, origIp, sizeof(origIp));
+        }
+        else if (m_PRCClient.dstAddr.IsIPv6())
+        {
+            ProxyInetNtopA(AF_INET6, m_PRCClient.dstAddr.GetAddr6(), origIp, sizeof(origIp));
+        }
+
+        strncpy_s(m_PRCClient.szDomainName, sizeof(m_PRCClient.szDomainName),
+            sniffedHost.c_str(), _TRUNCATE);
+
+        if (m_pTaskmgr && m_pTaskmgr->m_pPRC)
+        {
+            ProxyInfo updatedProxy;
+            memset(&updatedProxy, 0, sizeof(updatedProxy));
+            if (!m_pTaskmgr->m_pPRC->GetProxyInfo(&m_PRCClient, &updatedProxy))
+            {
+                EndTask();
+                m_bDeletePending = TRUE;
+                return;
+            }
+            m_ProxyInfo = updatedProxy;
+            m_dohChain.clear();
+            if (m_ProxyInfo.GetProxyType() != PROXYTYPE_NOPROXY)
+                m_pTaskmgr->m_pPRC->GetProxyChain(&m_PRCClient, m_dohChain);
+            const CString procName = GetDnsLogProcessName(m_pTaskmgr->m_pPRC, m_PRCClient);
+            PrintText(_T("[Proxy] %s (%lu) : TCP %hs:%u -> SNI %hs (late-attached)\r\n"),
+                static_cast<LPCTSTR>(procName),
+                m_PRCClient.dwPid,
+                origIp[0] ? origIp : "?",
+                static_cast<unsigned int>(m_PRCClient.dstAddr.GetPort()),
+                sniffedHost.c_str());
+        }
+    }
+
+    IProxyLog::ConnectionStage stage = IProxyLog::STAGE_CONNECT;
+    if (!BeginUpstream(stage))
+    {
+        EndTask();
+        m_bDeletePending = TRUE;
+    }
 }
 
 BOOL CTcpProxyTask::ConnectResolved() {

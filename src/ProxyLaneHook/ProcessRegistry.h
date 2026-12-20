@@ -63,11 +63,13 @@ public:
 	void PruneExited() override
 	{
 		Records snapshot;
+		LateAttached lateSnapshot;
 		{
 			ScopedLock lock(m_lock);
 			snapshot = m_processes;
+			lateSnapshot = m_lateAttached;
 		}
-		if (snapshot.empty()) return;
+		if (snapshot.empty() && lateSnapshot.empty()) return;
 		ProxyProcessIdentity::Snapshot processes;
 		if (!ProxyProcessIdentity::QuerySnapshot(processes)) return;
 		for (Records::const_iterator it = snapshot.begin(); it != snapshot.end(); ++it)
@@ -79,6 +81,17 @@ public:
 			if (current != m_processes.end() &&
 				current->second.processCreateTime == it->second.processCreateTime)
 				m_processes.erase(current);
+		}
+		for (LateAttached::const_iterator it = lateSnapshot.begin(); it != lateSnapshot.end(); ++it)
+		{
+			HookProcessIdentityInfo id = {};
+			id.dwProcessId = it->first;
+			id.processCreateTime = it->second;
+			if (!processes.HasExited(id)) continue;
+			ScopedLock lock(m_lock);
+			LateAttached::iterator current = m_lateAttached.find(it->first);
+			if (current != m_lateAttached.end() && current->second == it->second)
+				m_lateAttached.erase(current);
 		}
 	}
 
@@ -96,8 +109,30 @@ public:
 		return count;
 	}
 
+	void MarkLateAttached(DWORD pid, ULONGLONG creationTime) override
+	{
+		if (!pid || !creationTime) return;
+		ScopedLock lock(m_lock);
+		ULONGLONG& existing = m_lateAttached[pid];
+		if (existing <= creationTime)
+			existing = creationTime;
+	}
+
+	BOOL IsLateAttached(DWORD pid, ULONGLONG creationTime) override
+	{
+		if (!pid) return FALSE;
+		ScopedLock lock(m_lock);
+		LateAttached::const_iterator it = m_lateAttached.find(pid);
+		if (it == m_lateAttached.end()) return FALSE;
+		if (creationTime)
+			return it->second == creationTime;
+		Records::const_iterator rec = m_processes.find(pid);
+		return rec != m_processes.end() && rec->second.processCreateTime == it->second;
+	}
+
 private:
 	typedef std::map<DWORD, HookProcessIdentityInfo> Records;
+	typedef std::map<DWORD, ULONGLONG> LateAttached;
 	class ScopedLock
 	{
 	public:
@@ -110,4 +145,5 @@ private:
 	CProcessRegistry& operator=(const CProcessRegistry&);
 	CRITICAL_SECTION m_lock;
 	Records m_processes;
+	LateAttached m_lateAttached;
 };

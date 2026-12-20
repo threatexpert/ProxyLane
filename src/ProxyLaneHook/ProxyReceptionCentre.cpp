@@ -1277,3 +1277,32 @@ BOOL CProxyReceptionCentre::GetProxyInfo(LPPRCClient lpClientInfo, LPProxyInfo l
 
 	return pPS->GetProxyInfo(lpClientInfo, lpPI);
 }
+
+BOOL CProxyReceptionCentre::GetProxyChain(LPPRCClient lpClientInfo, ProxyChain& chain)
+{
+	chain.clear();
+	IProxySettings* pPS = m_pGlobalProxy->GetSettingsInstance();
+	if (!pPS || !lpClientInfo)
+		return FALSE;
+	for (;;)
+	{
+		const INT hops = pPS->GetProxyChain(lpClientInfo,
+			chain.empty() ? NULL : &chain[0], static_cast<INT>(chain.size()));
+		if (hops < 2)
+		{
+			chain.clear();
+			return TRUE;
+		}
+		const BOOL copied = hops <= static_cast<INT>(chain.size());
+		chain.resize(static_cast<size_t>(hops));
+		if (copied)
+			return TRUE;
+	}
+}
+
+BOOL CProxyReceptionCentre::IsLateAttachedProcess(DWORD processId, ULONGLONG processCreateTime)
+{
+	if (!m_processRegistry || !processId)
+		return FALSE;
+	return m_processRegistry->IsLateAttached(processId, processCreateTime);
+}

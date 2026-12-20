@@ -561,6 +561,7 @@
 	<ClInclude Include="UdpAssociationPolicy.h" />
 	<ClInclude Include="DnsRedirectPolicy.h" />
     <ClInclude Include="DohPolicy.h" />
+    <ClInclude Include="TlsSniSniffer.h" />
     <ClInclude Include="DohResolver.h" />
     <ClInclude Include="DohCache.h" />
     <ClInclude Include="DohWakeup.h" />
