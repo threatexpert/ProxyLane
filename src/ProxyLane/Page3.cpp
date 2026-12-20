@@ -579,13 +579,24 @@ BOOL HookProcess(DWORD pid, LPCSTR pipeName, ULONGLONG expectedCreationTime = 0)
 {
 	BOOL bOK = FALSE;
 	HANDLE hRemoteProcess = NULL;
+	DWORD error = ERROR_SUCCESS;
 
 	hRemoteProcess = ::OpenProcess(
 		PROCESS_ALL_ACCESS,	FALSE, pid);
 
 	if(hRemoteProcess == NULL)
 	{
-		ATLTRACE("OpenProcess Error. %d\r\n", GetLastError());
+		error = GetLastError();
+		if (error == ERROR_ACCESS_DENIED && expectedCreationTime)
+		{
+			HookProcessIdentityInfo identity = { 0 };
+			identity.dwProcessId = pid;
+			identity.processCreateTime = expectedCreationTime;
+			if (ProxyProcessIdentity::HasExited(identity))
+				error = ERROR_NOT_FOUND;
+		}
+		ATLTRACE("OpenProcess Error. %d\r\n", error);
+		SetLastError(error);
 		return 0;
 	}
 
@@ -596,18 +607,23 @@ BOOL HookProcess(DWORD pid, LPCSTR pipeName, ULONGLONG expectedCreationTime = 0)
 		if (expectedCreationTime && (ProcessActions::CreationTime(hRemoteProcess) != expectedCreationTime ||
 			WaitForSingleObject(hRemoteProcess, 0) != WAIT_TIMEOUT))
 		{
-			SetLastError(ERROR_NOT_FOUND);
+			error = ERROR_NOT_FOUND;
 			break;
 		}
 		if (!InjectDll(hRemoteProcess, pid, 0, pipeName))
+		{
+			error = GetLastError();
 			break;
+		}
 
 		bOK = TRUE;
 	} while (FALSE);
 
 	if (hRemoteProcess)
 		CloseHandle(hRemoteProcess);
-	
+
+	if (!bOK)
+		SetLastError(error ? error : ERROR_GEN_FAILURE);
 	return bOK;
 }
 
@@ -1054,6 +1070,250 @@ static AppLaunchResult LaunchElevatedAndProxy(
 	if (helperExitCode == PROXYLANE_ELEVATED_CREATE_FAILED)
 		return APP_LAUNCH_CREATE_PROCESS_FAILED;
 	return APP_LAUNCH_ELEVATED_HELPER_FAILED;
+}
+
+static bool AttachElevatedTargets(
+	HWND ownerWindow,
+	LPCSTR pipeName,
+	const std::vector<ProxyLaneElevatedAttachTarget>& targets,
+	std::vector<DWORD>& results,
+	bool& uacCancelled)
+{
+	results.assign(targets.size(), ERROR_GEN_FAILURE);
+	uacCancelled = false;
+	if (!pipeName || !pipeName[0] || targets.empty() ||
+		targets.size() > PROXYLANE_ELEVATED_ATTACH_MAX_TARGETS)
+	{
+		return false;
+	}
+
+	CString hookPath = GetProxyLaneHookModulePath(ProcessArchitecture::CurrentModule());
+	if (hookPath.IsEmpty() || hookPath.Find(_T(',')) >= 0)
+		return false;
+	const DWORD hookAttributes = GetFileAttributes(hookPath);
+	if (hookAttributes == INVALID_FILE_ATTRIBUTES || (hookAttributes & FILE_ATTRIBUTE_DIRECTORY))
+		return false;
+
+	CString rundllPath = ChooseRundll32(GetCurrentProcess());
+	if (rundllPath.IsEmpty())
+		return false;
+
+	static LONG s_resultPipeSequence = 0;
+	const LONG sequence = InterlockedIncrement(&s_resultPipeSequence);
+	CStringA resultPipeName;
+	resultPipeName.Format("%s%lu_%lu_%ld",
+		PROXYLANE_ELEVATED_ATTACH_RESULT_PIPE_PREFIX,
+		GetCurrentProcessId(),
+		GetTickCount(),
+		sequence);
+
+	CSecurityAttributes pipeSecurity;
+	if (!pipeSecurity.CreatePipeSD())
+		return false;
+
+	const DWORD pipeMode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+		(IsVistaOrLater() ? PIPE_REJECT_REMOTE_CLIENTS : 0);
+	HANDLE resultPipe = CreateNamedPipeW(
+		CA2W(resultPipeName),
+		PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+		pipeMode,
+		1,
+		0,
+		65536,
+		0,
+		&pipeSecurity);
+	if (resultPipe == INVALID_HANDLE_VALUE)
+		return false;
+
+	HANDLE pipeEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!pipeEvent)
+	{
+		CloseHandle(resultPipe);
+		return false;
+	}
+
+	OVERLAPPED ov = {};
+	ov.hEvent = pipeEvent;
+	bool connected = false;
+	bool connectPending = false;
+	if (!ConnectNamedPipe(resultPipe, &ov))
+	{
+		const DWORD err = GetLastError();
+		if (err == ERROR_IO_PENDING)
+			connectPending = true;
+		else if (err == ERROR_PIPE_CONNECTED)
+			connected = true;
+		else
+		{
+			CloseHandle(pipeEvent);
+			CloseHandle(resultPipe);
+			return false;
+		}
+	}
+	else
+	{
+		connected = true;
+	}
+
+	const size_t wireCapacity = ProxyLaneElevatedAttachWireSize(
+		strlen(pipeName),
+		static_cast<size_t>(resultPipeName.GetLength()),
+		targets.size());
+	std::vector<BYTE> wireRequest(wireCapacity);
+	size_t wireSize = 0;
+	if (!wireCapacity || !ProxyLaneEncodeElevatedAttachRequest(
+		pipeName,
+		resultPipeName,
+		&targets[0],
+		targets.size(),
+		&wireRequest[0],
+		wireRequest.size(),
+		&wireSize))
+	{
+		CancelIo(resultPipe);
+		CloseHandle(pipeEvent);
+		CloseHandle(resultPipe);
+		return false;
+	}
+
+	const size_t encodedLength = ProxyLaneBase64UrlEncodedLength(wireSize);
+	CStringA encodedRequest;
+	char* encodedBuffer = encodedRequest.GetBuffer(static_cast<int>(encodedLength));
+	size_t actualEncodedLength = 0;
+	if (!ProxyLaneBase64UrlEncode(
+		&wireRequest[0],
+		wireSize,
+		encodedBuffer,
+		encodedLength + 1,
+		&actualEncodedLength) || actualEncodedLength != encodedLength)
+	{
+		encodedRequest.ReleaseBuffer(0);
+		CancelIo(resultPipe);
+		CloseHandle(pipeEvent);
+		CloseHandle(resultPipe);
+		return false;
+	}
+	encodedRequest.ReleaseBuffer(static_cast<int>(actualEncodedLength));
+
+	CString encodedRequestWide(encodedRequest);
+	CString parameters;
+	parameters.Format(
+		_T("\"%s\",ElevatedAttach --request=%s"),
+		static_cast<LPCTSTR>(hookPath),
+		static_cast<LPCTSTR>(encodedRequestWide));
+
+	SHELLEXECUTEINFO shellInfo = { 0 };
+	shellInfo.cbSize = sizeof(shellInfo);
+	shellInfo.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+	shellInfo.hwnd = ownerWindow;
+	shellInfo.lpVerb = _T("runas");
+	shellInfo.lpFile = rundllPath;
+	shellInfo.lpParameters = parameters;
+	shellInfo.nShow = SW_HIDE;
+
+	if (!ShellExecuteEx(&shellInfo))
+	{
+		if (GetLastError() == ERROR_CANCELLED)
+			uacCancelled = true;
+		CancelIo(resultPipe);
+		CloseHandle(pipeEvent);
+		CloseHandle(resultPipe);
+		return false;
+	}
+	if (!shellInfo.hProcess)
+	{
+		CancelIo(resultPipe);
+		CloseHandle(pipeEvent);
+		CloseHandle(resultPipe);
+		return false;
+	}
+
+	if (connectPending)
+	{
+		HANDLE waits[2] = { pipeEvent, shellInfo.hProcess };
+		const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+		DWORD ignored = 0;
+		if (wait == WAIT_OBJECT_0 ||
+			(wait == WAIT_OBJECT_0 + 1 && WaitForSingleObject(pipeEvent, 100) == WAIT_OBJECT_0))
+		{
+			if (GetOverlappedResult(resultPipe, &ov, &ignored, FALSE))
+				connected = true;
+		}
+		if (!connected)
+			CancelIo(resultPipe);
+	}
+
+	const size_t expectedBytes = targets.size() * sizeof(ProxyLaneElevatedAttachResultEntry);
+	std::vector<BYTE> payload;
+	if (connected)
+	{
+		payload.reserve(expectedBytes);
+		BYTE chunk[4096];
+		while (payload.size() < expectedBytes)
+		{
+			ResetEvent(pipeEvent);
+			ZeroMemory(&ov, sizeof(ov));
+			ov.hEvent = pipeEvent;
+			const DWORD toRead = static_cast<DWORD>(
+				min(sizeof(chunk), expectedBytes - payload.size()));
+			DWORD readBytes = 0;
+			BOOL ok = ReadFile(resultPipe, chunk, toRead, &readBytes, &ov);
+			if (!ok)
+			{
+				const DWORD err = GetLastError();
+				if (err == ERROR_IO_PENDING)
+				{
+					HANDLE waits[2] = { pipeEvent, shellInfo.hProcess };
+					const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+					if (wait == WAIT_OBJECT_0 ||
+						(wait == WAIT_OBJECT_0 + 1 && WaitForSingleObject(pipeEvent, 100) == WAIT_OBJECT_0))
+					{
+						ok = GetOverlappedResult(resultPipe, &ov, &readBytes, FALSE);
+					}
+					else
+					{
+						CancelIo(resultPipe);
+						break;
+					}
+				}
+				else
+				{
+					break;
+				}
+			}
+			if (!ok || readBytes == 0)
+				break;
+			payload.insert(payload.end(), chunk, chunk + readBytes);
+		}
+		DisconnectNamedPipe(resultPipe);
+	}
+
+	const DWORD waitResult = WaitForSingleObject(shellInfo.hProcess, INFINITE);
+	DWORD helperExitCode = PROXYLANE_ELEVATED_ATTACH_INTERNAL_ERROR;
+	const BOOL gotExitCode = waitResult == WAIT_OBJECT_0 &&
+		GetExitCodeProcess(shellInfo.hProcess, &helperExitCode);
+	CloseHandle(shellInfo.hProcess);
+	CloseHandle(pipeEvent);
+	CloseHandle(resultPipe);
+
+	if (payload.size() == expectedBytes)
+	{
+		const ProxyLaneElevatedAttachResultEntry* entries =
+			reinterpret_cast<const ProxyLaneElevatedAttachResultEntry*>(&payload[0]);
+		for (size_t i = 0; i < targets.size(); ++i)
+		{
+			if (entries[i].pid == targets[i].pid)
+				results[i] = entries[i].error;
+		}
+		return true;
+	}
+
+	if (gotExitCode && helperExitCode == PROXYLANE_ELEVATED_ATTACH_SUCCESS)
+	{
+		results.assign(targets.size(), ERROR_SUCCESS);
+		return true;
+	}
+	return false;
 }
 
 BOOL CPage3::PreTranslateMessage(MSG* message)
@@ -3497,7 +3757,20 @@ void CPage3::ProxySelection(const std::vector<SelectedProcessTarget>& targets, i
 	int successCount = 0;
 	int failedCount = unreadableCount;
 	int skippedCount = 0;
+	bool uacCancelled = false;
 	std::vector<CString> failedProcesses;
+	std::vector<SelectedProcessTarget> deniedTargets;
+	const BOOL canElevate = IsVistaOrLater() && !ProxyLaneIsCurrentProcessElevated();
+	const auto formatFailedProcess = [](const SelectedProcessTarget& target) -> CString
+	{
+		CString failedProcess;
+		failedProcess.Format(_T("%s (%lu)"),
+			target.name.IsEmpty()
+				? static_cast<LPCTSTR>(Localization::Get(_T("page3.unknown_process")))
+				: static_cast<LPCTSTR>(target.name),
+			target.pid);
+		return failedProcess;
+	};
 	DWORD currentPid = GetCurrentProcessId();
 	for (size_t index = 0; index < targets.size(); ++index)
 	{
@@ -3508,18 +3781,81 @@ void CPage3::ProxySelection(const std::vector<SelectedProcessTarget>& targets, i
 			continue;
 		}
 
+		SetLastError(ERROR_SUCCESS);
 		if (target.creationTime && HookProcess(target.pid, szPipeName, target.creationTime))
 		{
 			++successCount;
 		}
+		else if (canElevate && target.creationTime && target.pid > 4 &&
+			GetLastError() == ERROR_ACCESS_DENIED)
+		{
+			deniedTargets.push_back(target);
+		}
 		else
 		{
 			++failedCount;
-			CString failedProcess;
-			failedProcess.Format(_T("%s (%lu)"),
-				target.name.IsEmpty() ? static_cast<LPCTSTR>(Localization::Get(_T("page3.unknown_process"))) : static_cast<LPCTSTR>(target.name),
-				target.pid);
-			failedProcesses.push_back(failedProcess);
+			failedProcesses.push_back(formatFailedProcess(target));
+		}
+	}
+
+	if (!deniedTargets.empty())
+	{
+		for (size_t offset = 0; offset < deniedTargets.size(); offset += PROXYLANE_ELEVATED_ATTACH_MAX_TARGETS)
+		{
+			const size_t batchSize = min(
+				static_cast<size_t>(PROXYLANE_ELEVATED_ATTACH_MAX_TARGETS),
+				deniedTargets.size() - offset);
+			std::vector<ProxyLaneElevatedAttachTarget> batch(batchSize);
+			for (size_t i = 0; i < batchSize; ++i)
+			{
+				batch[i].pid = deniedTargets[offset + i].pid;
+				batch[i].creationTime = deniedTargets[offset + i].creationTime;
+			}
+
+			std::vector<DWORD> elevatedResults;
+			bool batchCancelled = false;
+			AttachElevatedTargets(GetSafeHwnd(), szPipeName, batch, elevatedResults, batchCancelled);
+			if (batchCancelled)
+			{
+				uacCancelled = true;
+				for (size_t remaining = offset; remaining < deniedTargets.size(); ++remaining)
+				{
+					++failedCount;
+					failedProcesses.push_back(formatFailedProcess(deniedTargets[remaining]));
+				}
+				if (g_GlobalProxy && g_GlobalProxy->GetLogInstance())
+				{
+					CString log;
+					log.Format(_T("Elevated process attach cancelled by UAC (%u process(es)).\r\n"),
+						static_cast<unsigned int>(deniedTargets.size() - offset));
+					g_GlobalProxy->GetLogInstance()->LogText(log);
+				}
+				break;
+			}
+
+			int batchSucceeded = 0;
+			int batchFailed = 0;
+			for (size_t i = 0; i < batchSize; ++i)
+			{
+				if (i < elevatedResults.size() && elevatedResults[i] == ERROR_SUCCESS)
+				{
+					++successCount;
+					++batchSucceeded;
+				}
+				else
+				{
+					++failedCount;
+					++batchFailed;
+					failedProcesses.push_back(formatFailedProcess(deniedTargets[offset + i]));
+				}
+			}
+			if (g_GlobalProxy && g_GlobalProxy->GetLogInstance())
+			{
+				CString log;
+				log.Format(_T("Elevated process attach completed: %d succeeded, %d failed.\r\n"),
+					batchSucceeded, batchFailed);
+				g_GlobalProxy->GetLogInstance()->LogText(log);
+			}
 		}
 	}
 
@@ -3551,6 +3887,8 @@ void CPage3::ProxySelection(const std::vector<SelectedProcessTarget>& targets, i
 				static_cast<unsigned int>(failedProcesses.size() - maxFailureDetails));
 			resultText += remainingText;
 		}
+		if (uacCancelled)
+			resultText += Localization::Get(_T("page3.uac_cancelled"));
 		if (unreadableCount > 0)
 			resultText += Localization::Get(_T("page3.unreadable_selection"));
 	}
@@ -4425,28 +4763,14 @@ BOOL CPage3::ResolveShellLaunchDecision(const ShellLaunchQueryRequest& request, 
         return TRUE;
     };
 
-    if (resolved.disposition == ShellUrlLaunch::TARGET_DIRECT)
+    if (resolved.disposition == ShellUrlLaunch::TARGET_DIRECT ||
+        resolved.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE)
     {
-        DWORD binaryType = 0;
-        if (GetBinaryTypeW(request.file, &binaryType) && g_GlobalProxy)
-        {
-            HookNewProcessInfo child = {};
-            wcsncpy_s(child.szAppPath, request.file, _TRUNCATE);
-            if (!g_GlobalProxy->GetLogInstance()->ShouldInjectNewProcess(&child))
-            {
-                response.decision = SHELL_LAUNCH_DECISION_PASSTHROUGH;
-                return TRUE;
-            }
-        }
-        response.decision = SHELL_LAUNCH_DECISION_USE_HELPER;
-        return TRUE;
-    }
-
-    if (resolved.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE)
-    {
-        if (LaunchShortcut::IsProxyLaneExecutable(resolved.executable))
+        if (resolved.disposition == ShellUrlLaunch::TARGET_RESOLVED_EXE &&
+            LaunchShortcut::IsProxyLaneExecutable(resolved.executable))
             return block(HRESULT_FROM_WIN32(ERROR_INVALID_NAME), L"association points to ProxyLane");
-        if (g_GlobalProxy)
+        // Only shortcuts and AppsFolder targets lack an executable at this stage.
+        if (!resolved.executable.IsEmpty() && g_GlobalProxy)
         {
             HookNewProcessInfo child = {};
             wcsncpy_s(child.szAppPath, resolved.executable, _TRUNCATE);

@@ -36,7 +36,7 @@ struct Options {
 #endif
     std::wstring target, args, cwd, pl, output, profile = L"Test", verb = L"open", closeFolder, shellClass;
     bool invoke = false, waitExit = false, named = false, byref = false, dispatchView = false;
-    bool idlist = false, idlistNull = false, invokeIdList = false, verbNull = false, doEnvSubst = false;
+    bool idlist = false, idlistNull = false, invokeIdList = false, keepFile = false, verbNull = false, doEnvSubst = false;
     int shellVersion = 2;
 } options;
 
@@ -551,6 +551,7 @@ int wmain(int argc, wchar_t** argv)
         if (key == L"--idlist") { options.idlist = true; continue; }
         if (key == L"--idlist-null") { options.idlistNull = true; continue; }
         if (key == L"--invoke-idlist") { options.invokeIdList = true; continue; }
+        if (key == L"--keep-file") { options.keepFile = true; continue; }
         if (key == L"--verb-null") { options.verbNull = true; continue; }
         if (key == L"--doenvsubst") { options.doEnvSubst = true; continue; }
         if (key == L"--help") {
@@ -713,7 +714,7 @@ int wmain(int argc, wchar_t** argv)
             if (options.doEnvSubst) info.fMask |= SEE_MASK_DOENVSUBST;
             info.lpIDList = pidl;
             info.lpVerb = options.verbNull ? NULL : options.verb.c_str();
-            info.lpFile = (options.idlist || options.idlistNull || options.invokeIdList) ? NULL : options.target.c_str();
+            info.lpFile = (!options.keepFile && (options.idlist || options.idlistNull || options.invokeIdList)) ? NULL : options.target.c_str();
             info.lpParameters = options.args.c_str(); info.lpDirectory = options.cwd.empty() ? NULL : options.cwd.c_str();
             info.nShow = SW_SHOWNORMAL;
             // The Storage entry models callers that bypass shell32's export.

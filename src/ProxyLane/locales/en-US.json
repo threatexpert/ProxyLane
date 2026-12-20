@@ -305,6 +305,7 @@
   "page3.failed_processes": "\r\n\r\nProcesses that failed:",
   "page3.more_processes": "\r\nand %u more processes.",
   "page3.unreadable_selection": "\r\nSome selected items could not be read from the list.",
+  "page3.uac_cancelled": "\r\n\r\nWindows permission confirmation was cancelled; processes requiring administrator privileges were not proxied.",
   "page3.skipped_self": "\r\n\r\nProxyLane itself was skipped.",
   "page3.partial_failure": "Some Processes Failed",
   "page3.completed": "Operation Complete",

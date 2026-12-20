@@ -1,4 +1,5 @@
 #include "ProcessActions.h"
+#include "../src/ProxyLaneHook/ElevatedLaunchProtocol.h"
 #include <iostream>
 #include <string>
 
@@ -96,6 +97,57 @@ int ProcessActionsTestsMain()
 	}
 	CloseHandle(child.hThread);
 	CloseHandle(child.hProcess);
+
+	// ElevatedAttach wire protocol round-trip and rejection checks.
+	{
+		const char* prcPipe = "\\\\.\\pipe\\PRCPipeNameUnitTest";
+		const char* resultPipe = "\\\\.\\pipe\\ProxyLaneAttachResult_1234_5678_1";
+		ProxyLaneElevatedAttachTarget attachTargets[2] = {
+			{ 1234, 0x1122334455667788ULL },
+			{ 5678, 0x8877665544332211ULL }
+		};
+		const size_t wireCap = ProxyLaneElevatedAttachWireSize(
+			strlen(prcPipe), strlen(resultPipe), 2);
+		std::vector<BYTE> wire(wireCap);
+		size_t wireLen = 0;
+		ProxyLaneElevatedAttachRequestView view = {};
+		if (!wireCap ||
+			!ProxyLaneEncodeElevatedAttachRequest(
+				prcPipe, resultPipe, attachTargets, 2, &wire[0], wire.size(), &wireLen) ||
+			wireLen != wireCap ||
+			!ProxyLaneParseElevatedAttachRequest(&wire[0], wireLen, &view) ||
+			view.pipeNameBytes != strlen(prcPipe) ||
+			view.resultPipeNameBytes != strlen(resultPipe) ||
+			view.targetCount != 2 ||
+			memcmp(view.pipeName, prcPipe, view.pipeNameBytes) != 0 ||
+			memcmp(view.resultPipeName, resultPipe, view.resultPipeNameBytes) != 0 ||
+			view.targets[0].pid != 1234 ||
+			view.targets[0].creationTime != 0x1122334455667788ULL ||
+			view.targets[1].pid != 5678 ||
+			view.targets[1].creationTime != 0x8877665544332211ULL)
+		{
+			std::cerr << "ElevatedAttach encode/parse round-trip failed" << std::endl;
+			++failures;
+		}
+		// Reject truncated buffer, bad magic, and non-zero flags.
+		if (ProxyLaneParseElevatedAttachRequest(&wire[0], wireLen - 1, &view))
+			++failures;
+		std::vector<BYTE> badMagic = wire;
+		badMagic[0] ^= 0xFF;
+		if (ProxyLaneParseElevatedAttachRequest(&badMagic[0], badMagic.size(), &view))
+			++failures;
+		std::vector<BYTE> badFlags = wire;
+		ProxyLaneElevatedAttachWireHeader hdr = {};
+		memcpy(&hdr, &badFlags[0], sizeof(hdr));
+		hdr.flags = 1;
+		memcpy(&badFlags[0], &hdr, sizeof(hdr));
+		if (ProxyLaneParseElevatedAttachRequest(&badFlags[0], badFlags.size(), &view))
+			++failures;
+		if (ProxyLaneElevatedAttachWireSize(strlen(prcPipe), 0, 0) != 0 ||
+			ProxyLaneElevatedAttachWireSize(strlen(prcPipe), 0, PROXYLANE_ELEVATED_ATTACH_MAX_TARGETS + 1) != 0)
+			++failures;
+	}
+
 	std::cout << "ProcessActions tests " << (failures ? "FAILED" : "passed") << std::endl;
 	return failures ? 1 : 0;
 }

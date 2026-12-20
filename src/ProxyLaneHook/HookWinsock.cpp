@@ -7,6 +7,7 @@
 #include "ShellLaunchHooks.h"
 #include "ShellLaunchDiagnostics.h"
 #include "ShellTarget.h"
+#include "ShellUiAccess.h"
 #include "BrowserQuicPolicy.h"
 #include "HookWinsock.h"
 #include "LibraryLoaderHook.h"
@@ -2495,8 +2496,8 @@ HRESULT CHookWinsock::BuildShellLaunch(LPCWSTR file, LPCWSTR args, LPCWSTR direc
 	{
 		if (!standardVerb) return S_FALSE;
 		// Fallback for hosts that do not advertise PRCPD_RESOLVE_SHELL_LAUNCH.
-		DWORD binaryType = 0;
-		if (GetBinaryTypeW(target.c_str(), &binaryType)) {
+		if (AppPaths::IsExecutableFile(target.c_str(), GetFileAttributesW(target.c_str()))) {
+			if (ShellUiAccess::Requested(target.c_str())) return S_FALSE;
 			bool replied = false;
 			if (!client.PRCShouldInjectNewProcess(&child, false, true, &replied))
 				return replied ? S_FALSE : fail(L"QueryChildPolicy", HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED));

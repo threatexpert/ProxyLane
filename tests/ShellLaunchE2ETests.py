@@ -362,6 +362,15 @@ Transport=PLAIN
                         output = run_probe([str(probes[bits]), '--api', api, '--invoke-idlist', '--verb-null',
                             '--target', str(select_dir)], f'{bits}-{api}-invoke-idlist', True)
                         assert output.returncode == 1 and 'Shell result=0 error=87' in output.stdout, (output.returncode, output.stdout, output.stderr)
+                        # shell32!RunFileDlg / taskmgr set SEE_MASK_IDLIST or SEE_MASK_INVOKEIDLIST with lpIDList=NULL and lpFile set.
+                        for null_flags, tag in (
+                            (['--idlist-null', '--keep-file'], 'idlist-null-with-file'),
+                            (['--invoke-idlist', '--idlist-null', '--keep-file'], 'invoke-idlist-null-with-file'),
+                        ):
+                            null_exe_log = select_dir / f'{bits}-{api}-{tag}.txt'
+                            output = run_probe([str(probes[bits]), '--api', api, *null_flags, '--verb-null', '--wait-exit',
+                                '--target', str(probes[bits]), '--args', f'--record "{null_exe_log}"'], f'{bits}-{api}-{tag}', True)
+                            assert output.returncode == 0 and 'hook=1' in wait_file(null_exe_log), (output.returncode, output.stdout, output.stderr)
                 idlist_exe_log = root / 'idlist-exe.log'
                 output = run_probe([str(probes[64]), '--api', 'shell', '--idlist', '--verb-null', '--wait-exit',
                     '--target', str(probes[64]), '--args', f'--record "{idlist_exe_log}"'], 'shell-idlist-exe', True)

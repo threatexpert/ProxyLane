@@ -27,6 +27,16 @@ def request(target, command=None, directory=b"", pipe=b"\\\\.\\pipe\\PRCPipeName
     return "--request=" + base64.urlsafe_b64encode(wire).decode("ascii").rstrip("=")
 
 
+def attach_request(targets, pipe=b"\\\\.\\pipe\\PRCPipeNameHelperTest", result_pipe=b"", **changes):
+    target_bytes = b"".join(struct.pack("<IQ", pid, created) for pid, created in targets)
+    total = 28 + len(pipe) + len(result_pipe) + len(target_bytes)
+    header = dict(magic=0x41454C50, version=1, size=28, total=total,
+                  pipe=len(pipe), result_pipe=len(result_pipe), count=len(targets), flags=0)
+    header.update(changes)
+    wire = struct.pack("<IHHIIIII", *header.values()) + pipe + result_pipe + target_bytes
+    return "--request=" + base64.urlsafe_b64encode(wire).decode("ascii").rstrip("=")
+
+
 def elevated():
     from ctypes import wintypes
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -91,10 +101,10 @@ def main():
         valid = request(missing_target, directory=str(work).encode("utf-8"))
         count = 0
 
-        def check(name, arguments, expected, cwd=work):
+        def check(name, arguments, expected, cwd=work, entry="ElevatedLaunch"):
             nonlocal count
             # Match the GUI's quoting: the comma/export are outside DLL quotes.
-            command = f'"{rundll}" "{hook}",ElevatedLaunch ' + " ".join(arguments)
+            command = f'"{rundll}" "{hook}",{entry} ' + " ".join(arguments)
             result = subprocess.run(command, cwd=cwd, timeout=20)
             assert result.returncode == expected, f"{name}: expected {expected}, got {result.returncode}"
             count += 1
@@ -118,7 +128,20 @@ def main():
         # Shows the envelope and Unicode fields reached production validation.
         # A standard token must be refused before any target is created.
         check("valid Unicode request", [valid], 12 if elevated() else 11)
-        print(f"Elevated system rundll32 ({args.platform}): {count} checks passed; UAC and successful launch were not exercised.")
+
+        valid_attach = attach_request([(0xFFFFFFFC, 1)])
+        check("attach no request", [], 10, entry="ElevatedAttach")
+        check("attach empty envelope", ["--request="], 10, entry="ElevatedAttach")
+        check("attach wrong magic", [attach_request([(1234, 1)], magic=0)], 10, entry="ElevatedAttach")
+        check("attach wrong version", [attach_request([(1234, 1)], version=2)], 10, entry="ElevatedAttach")
+        check("attach wrong pipe", [attach_request([(1234, 1)], pipe=b"\\\\.\\pipe\\Other")], 10, entry="ElevatedAttach")
+        check("attach wrong result pipe", [attach_request([(1234, 1)], result_pipe=b"\\\\.\\pipe\\Other")], 10, entry="ElevatedAttach")
+        check("attach zero target count", [attach_request([], count=0)], 10, entry="ElevatedAttach")
+        check("attach system pid", [attach_request([(4, 1)])], 10, entry="ElevatedAttach")
+        check("attach zero creation time", [attach_request([(1234, 0)])], 10, entry="ElevatedAttach")
+        check("attach trailing args", [valid_attach, "--extra"], 10, entry="ElevatedAttach")
+        check("attach valid nonexistent pid", [valid_attach], 12 if elevated() else 11, entry="ElevatedAttach")
+        print(f"Elevated system rundll32 ({args.platform}): {count} checks passed; UAC and successful launch/attach were not exercised.")
 
 
 if __name__ == "__main__":

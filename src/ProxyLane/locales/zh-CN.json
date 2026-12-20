@@ -305,6 +305,7 @@
   "page3.failed_processes": "\r\n\r\n代理失败的进程：",
   "page3.more_processes": "\r\n以及另外 %u 个进程。",
   "page3.unreadable_selection": "\r\n另有选中项无法从列表中读取。",
+  "page3.uac_cancelled": "\r\n\r\n已取消 Windows 权限确认，需要管理员权限的进程未被代理。",
   "page3.skipped_self": "\r\n\r\n已跳过 ProxyLane 自身进程。",
   "page3.partial_failure": "部分进程代理失败",
   "page3.completed": "操作完成",

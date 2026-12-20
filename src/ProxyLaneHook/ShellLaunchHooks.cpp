@@ -401,13 +401,18 @@ namespace
                 if (info->lpFile && *info->lpFile) effectiveFile = expandedFile.c_str();
                 if (info->lpDirectory && *info->lpDirectory) effectiveDir = expandedDir.c_str();
             }
+            const bool hasEffectiveFile = effectiveFile && *effectiveFile;
+            // Some Windows components (such as shell32!RunFileDlg / taskmgr) set
+            // SEE_MASK_IDLIST or SEE_MASK_INVOKEIDLIST while leaving lpIDList NULL
+            // and supplying the target in lpFile. Windows uses lpFile in that case.
+            const bool useIdList = hasIdList && (info->lpIDList != NULL || !hasEffectiveFile);
             const bool isExplicitFolderClass = hasClassName && ShellTarget::IsFolderClassName(info->lpClass);
             const bool hasBasicUnsupportedFlags =
-                hasInvokeIdList || hasClassKey || (hasClassName && !isExplicitFolderClass);
+                (hasInvokeIdList && useIdList) || hasClassKey || (hasClassName && !isExplicitFolderClass);
             std::wstring resolvedTarget;
             LPCWSTR targetFile = effectiveFile;
             bool isFolder = false;
-            if (hasIdList) {
+            if (useIdList) {
                 if (!ResolveIdList(static_cast<LPCITEMIDLIST>(info->lpIDList), resolvedTarget, isFolder)) {
                     const HRESULT error = info->lpIDList ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : E_INVALIDARG;
                     if (reportFailure) reportFailure(effectiveFile, error, L"ResolveIdList", effectiveDir);
@@ -444,7 +449,7 @@ namespace
             }
             if (decision == S_OK) {
                 SHELLEXECUTEINFOW changed = *info;
-                changed.fMask &= ~(SEE_MASK_IDLIST | SEE_MASK_DOENVSUBST | SEE_MASK_CLASSNAME);
+                changed.fMask &= ~(SEE_MASK_INVOKEIDLIST | SEE_MASK_IDLIST | SEE_MASK_DOENVSUBST | SEE_MASK_CLASSNAME);
                 changed.lpIDList = NULL;
                 changed.lpClass = NULL;
                 if (hasEnvSubst && info->lpDirectory && *info->lpDirectory)

@@ -1,7 +1,8 @@
 #include "stdafx.h"
 #include "ShellUrlLaunch.h"
 #include "AutomationOptions.h"
-#include "../ProxyLaneHook/AppPaths.h"
+#include "../ProxyLaneHook/ShellUiAccess.h"
+#include <shobjidl.h>
 #include <shlwapi.h>
 #include <shellapi.h>
 
@@ -140,8 +141,7 @@ namespace ShellUrlLaunch
 			}
 			if (!expectedExecutable.IsEmpty() && probe.CompareNoCase(expectedExecutable) != 0)
 				return false;
-			DWORD binary = 0;
-			if (!GetBinaryTypeW(probe, &binary))
+			if (!AppPaths::IsExecutableFile(probe, GetFileAttributesW(probe)))
 				return false;
 			resolvedImage = probe;
 			return true;
@@ -223,8 +223,7 @@ namespace ShellUrlLaunch
 			return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 		if (verifyBinaryExists)
 		{
-			DWORD binary = 0;
-			if (!GetBinaryTypeW(image, &binary))
+			if (!AppPaths::IsExecutableFile(image, GetFileAttributesW(image)))
 				return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
 		}
 		for (size_t i = 1; i < tokens.size(); ++i)
@@ -428,8 +427,8 @@ namespace ShellUrlLaunch
 			if (!_wcsicmp(PathFindFileNameW(expanded), L"OpenWith.exe")) { isOpenWith = true; return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION); }
 			if (!PathIsRelativeW(expanded))
 			{
-				DWORD binary = 0;
-				if (!GetBinaryTypeW(expanded, &binary)) return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
+				if (!AppPaths::IsExecutableFile(expanded, GetFileAttributesW(expanded)))
+					return HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT);
 				expectedExe = expanded;
 			}
 		}
@@ -473,6 +472,8 @@ namespace ShellUrlLaunch
 		return out;
 	}
 
+	static TargetResolution ResolveTarget(const CString& rawTarget, LPCWSTR verb, const CString& callerArgs);
+
 	static TargetResolution ResolveUrlShortcutFile(const CString& urlPath, LPCWSTR verb, const CString& callerArgs, int depth)
 	{
 		if (depth > 1) return MakeBlock(HRESULT_FROM_WIN32(ERROR_INVALID_DATA), L"recursive .url");
@@ -484,7 +485,7 @@ namespace ShellUrlLaunch
 		trimmed.Trim();
 		if (trimmed.IsEmpty() || !IsUriTarget(trimmed))
 			return MakeBlock(HRESULT_FROM_WIN32(ERROR_INVALID_DATA), L"invalid .url target URI");
-		TargetResolution inner = ResolveShellTarget(trimmed, verb, callerArgs);
+		TargetResolution inner = ResolveTarget(trimmed, verb, callerArgs);
 		if (inner.disposition == TARGET_DIRECT)
 			return MakeBlock(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"unsupported .url target");
 		if (inner.disposition == TARGET_PASSTHROUGH)
@@ -492,7 +493,7 @@ namespace ShellUrlLaunch
 		return inner;
 	}
 
-	TargetResolution ResolveShellTarget(const CString& rawTarget, LPCWSTR verb, const CString& callerArgs)
+	static TargetResolution ResolveTarget(const CString& rawTarget, LPCWSTR verb, const CString& callerArgs)
 	{
 		CString target = StripMatchingQuotes(rawTarget);
 		if (target.IsEmpty() || ShellTarget::HasControlOrQuote(static_cast<LPCWSTR>(target)))
@@ -504,7 +505,7 @@ namespace ShellUrlLaunch
 			DWORD length = _countof(converted);
 			if (FAILED(PathCreateFromUrlW(target, converted, &length, 0)) || !converted[0])
 				return MakeBlock(E_INVALIDARG, L"invalid file URL");
-			return ResolveShellTarget(converted, verb, callerArgs);
+			return ResolveTarget(converted, verb, callerArgs);
 		}
 
 		CString scheme;
@@ -599,14 +600,14 @@ namespace ShellUrlLaunch
 			return direct;
 		}
 
-		DWORD binaryType = 0;
-		if (GetBinaryTypeW(target, &binaryType))
+		if (AppPaths::IsExecutableFile(target, attrs))
 		{
 			if (verb && *verb && _wcsicmp(verb, L"open") && _wcsicmp(verb, L"runas"))
 				return MakeBlock(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"unsupported executable verb");
 			TargetResolution direct;
 			direct.disposition = TARGET_DIRECT;
 			direct.error = S_OK;
+			direct.executable = target;
 			direct.resolvedTarget = target;
 			return direct;
 		}
@@ -641,5 +642,40 @@ namespace ShellUrlLaunch
 			hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
 			return MakePassthrough(isOpenWith ? L"file OpenWith" : (hasDelegate ? L"file DelegateExecute" : L"unsupported file handler"));
 		return MakeBlock(hr, L"file association resolution failed");
+	}
+
+	static bool ShortcutRequestsUiAccess(LPCWSTR path)
+	{
+		// Only inspect the stored path. Do not invoke Resolve, search for a
+		// moved target or change how the caller's Shell opens this shortcut.
+		const HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+		if (FAILED(init) && init != RPC_E_CHANGED_MODE) return false;
+		struct Apartment {
+			bool owned;
+			~Apartment() { if (owned) CoUninitialize(); }
+		} apartment = { SUCCEEDED(init) };
+		CComPtr<IShellLinkW> link;
+		if (FAILED(link.CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER))) return false;
+		CComQIPtr<IPersistFile> file(link);
+		if (!file || FAILED(file->Load(path, STGM_READ))) return false;
+		WCHAR raw[MAX_PATH] = {};
+		std::wstring target;
+		return link->GetPath(raw, _countof(raw), NULL, SLGP_RAWPATH) == S_OK &&
+			ShellTarget::ExpandEnvironment(raw, target) && !PathIsRelativeW(target.c_str()) &&
+			!_wcsicmp(PathFindExtensionW(target.c_str()), L".exe") && ShellUiAccess::Requested(target.c_str());
+	}
+
+	TargetResolution ResolveShellTarget(const CString& rawTarget, LPCWSTR verb, const CString& callerArgs)
+	{
+		TargetResolution result = ResolveTarget(rawTarget, verb, callerArgs);
+		if (result.disposition != TARGET_DIRECT && result.disposition != TARGET_RESOLVED_EXE)
+			return result;
+		// Decide before replacing the Shell request. A later CreateProcess
+		// error (including 740) is never grounds for an unproxied retry.
+		if (ShellUiAccess::Requested(result.executable) ||
+			(result.executable.IsEmpty() && !_wcsicmp(PathFindExtensionW(result.resolvedTarget), L".lnk") &&
+				ShortcutRequestsUiAccess(result.resolvedTarget)))
+			return MakePassthrough(L"UIAccess executable");
+		return result;
 	}
 }

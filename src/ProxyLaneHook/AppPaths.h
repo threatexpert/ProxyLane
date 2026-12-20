@@ -6,6 +6,32 @@
 
 namespace AppPaths
 {
+	const DWORD AppExecLinkTag = 0x8000001B; // IO_REPARSE_TAG_APPEXECLINK, absent from the XP SDK
+
+	// App execution aliases have no PE header. Keep the alias as the launch
+	// path so Windows applies its package activation semantics.
+	inline bool IsAppExecutionAlias(LPCWSTR path, DWORD attrs)
+	{
+		if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+			(attrs & FILE_ATTRIBUTE_DIRECTORY) || _wcsicmp(PathFindExtensionW(path), L".exe"))
+			return false;
+		// FindFirstFile accepts patterns. Only query an exact path, including
+		// extended-length paths whose prefix contains a literal question mark.
+		if (wcspbrk(path + (wcsncmp(path, L"\\\\?\\", 4) == 0 ? 4 : 0), L"*?"))
+			return false;
+		WIN32_FIND_DATAW data = {};
+		const HANDLE search = FindFirstFileW(path, &data);
+		if (search == INVALID_HANDLE_VALUE) return false;
+		FindClose(search);
+		return (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && data.dwReserved0 == AppExecLinkTag;
+	}
+
+	inline bool IsExecutableFile(LPCWSTR path, DWORD attrs)
+	{
+		DWORD binaryType = 0;
+		return IsAppExecutionAlias(path, attrs) || GetBinaryTypeW(path, &binaryType);
+	}
+
 	inline bool IsSafeBareExecutableName(LPCWSTR name)
 	{
 		if (!name || !*name) return false;
@@ -68,8 +94,7 @@ namespace AppPaths
 		const DWORD attrs = GetFileAttributesW(full);
 		if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return false;
 
-		DWORD binaryType = 0;
-		if (!GetBinaryTypeW(full, &binaryType)) return false;
+		if (!IsExecutableFile(full, attrs)) return false;
 
 		resolvedPath.assign(full);
 		return true;

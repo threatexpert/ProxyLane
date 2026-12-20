@@ -1,20 +1,152 @@
 #include "stdafx.h"
 #include "ShellUrlLaunch.h"
+#include "../src/ProxyLaneHook/ShellUiAccess.h"
 #include "../src/ProxyLaneHook/ShellLaunchDiagnostics.h"
 #include "AutomationOptions.h"
 #include <shlwapi.h>
+#include <shobjidl.h>
 #include <iostream>
 #include <stdexcept>
 
 CWinApp application;
 static void Check(bool result, const char* message) { if (!result) throw std::runtime_error(message); }
 
-int wmain()
+static void CheckUiAccess(const CString& path)
+{
+	const CString quoted = L"\"" + path + L"\"";
+	for (LPCWSTR verb : { LPCWSTR(NULL), L"open", L"runas" })
+	{
+		const auto result = ShellUrlLaunch::ResolveShellTarget(verb ? path : quoted, verb, L"\"two words\" %1");
+		std::wcout << L"UIAccess (read only): " << path.GetString() << L" disposition=" << result.disposition
+			<< L" reason=" << result.reason.GetString() << std::endl;
+		Check(result.disposition == ShellUrlLaunch::TARGET_PASSTHROUGH && result.error == S_FALSE &&
+			result.reason.Find(L"UIAccess") >= 0 && result.executable.IsEmpty() && result.arguments.IsEmpty(),
+			"UIAccess must return the original request to Windows before helper launch");
+	}
+	Check(ShellUrlLaunch::ResolveShellTarget(path, L"pl-unsupported", L"").disposition == ShellUrlLaunch::TARGET_BLOCK,
+		"UIAccess does not override verb validation");
+}
+
+static void CheckManifestPolicy(const CString& image, const CString& linkPath)
+{
+	// Only edit the temporary copy already used for the App Paths test.
+	// Neither it nor the shortcut is executed.
+	for (bool uiAccess : { false, true })
+	{
+		CStringA manifest;
+		manifest.Format("<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">"
+			"<trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\"><security><requestedPrivileges>"
+			"<requestedExecutionLevel level=\"%s\" uiAccess=\"%s\"/>"
+			"</requestedPrivileges></security></trustInfo></assembly>",
+			uiAccess ? "asInvoker" : "requireAdministrator", uiAccess ? "true" : "false");
+		HANDLE update = BeginUpdateResourceW(image, TRUE);
+		Check(update != NULL, "prepare manifest fixture");
+		const BOOL wrote = UpdateResourceW(update, RT_MANIFEST, MAKEINTRESOURCEW(1), 0,
+			const_cast<char*>(manifest.GetString()), manifest.GetLength());
+		Check(EndUpdateResourceW(update, !wrote) && wrote, "write manifest fixture");
+		if (uiAccess)
+		{
+			CheckUiAccess(image);
+			CheckUiAccess(L"pl-test-app-path.exe");
+		}
+		else
+			Check(ShellUrlLaunch::ResolveShellTarget(image, L"runas", L"").disposition == ShellUrlLaunch::TARGET_DIRECT,
+				"administrator manifest alone does not trigger passthrough");
+
+		CComPtr<IShellLinkW> link;
+		Check(SUCCEEDED(link.CoCreateInstance(CLSID_ShellLink)) && SUCCEEDED(link->SetPath(image)), "shortcut fixture");
+		CComQIPtr<IPersistFile> file(link);
+		Check(file && SUCCEEDED(file->Save(linkPath, TRUE)), "save shortcut fixture");
+		const auto shortcut = ShellUrlLaunch::ResolveShellTarget(linkPath, L"open", L"");
+		DeleteFileW(linkPath);
+		Check(shortcut.disposition == (uiAccess ? ShellUrlLaunch::TARGET_PASSTHROUGH : ShellUrlLaunch::TARGET_DIRECT),
+			"shortcut follows target UIAccess policy");
+	}
+}
+
+static void CheckAppExecutionAlias(const CString& path)
+{
+	const DWORD attrs = GetFileAttributesW(path);
+	Check(AppPaths::IsAppExecutionAlias(path, attrs), "expected an app execution alias");
+	DWORD binary = 0;
+	const BOOL isBinary = GetBinaryTypeW(path, &binary);
+	const DWORD error = isBinary ? ERROR_SUCCESS : GetLastError();
+	const auto result = ShellUrlLaunch::ResolveShellTarget(path, L"open", L"--test");
+	std::wcout << L"Alias (read only): " << static_cast<LPCWSTR>(path)
+		<< L" GetBinaryType error=" << std::dec << error << L" disposition=" << result.disposition
+		<< L" executable=" << static_cast<LPCWSTR>(result.executable) << std::endl;
+	Check(result.disposition == ShellUrlLaunch::TARGET_DIRECT && result.error == S_OK &&
+		result.resolvedTarget == path && result.executable == path && result.arguments.IsEmpty(),
+		"alias follows the direct EXE path and keeps the original argument channel");
+	const CString quoted = L"\"" + path + L"\"";
+	const auto implicit = ShellUrlLaunch::ResolveShellTarget(quoted, NULL, L"\"two words\" %1");
+	Check(implicit.disposition == ShellUrlLaunch::TARGET_DIRECT && implicit.resolvedTarget == path &&
+		implicit.executable == path, "quoted alias with default verb");
+	if (path.GetLength() > 2 && path[1] == L':')
+	{
+		const CString extended = L"\\\\?\\" + path;
+		Check(AppPaths::IsAppExecutionAlias(extended, GetFileAttributesW(extended)), "extended-length alias path");
+	}
+	const CString pattern = path.Left(path.ReverseFind(L'\\') + 1) + L"*.exe";
+	Check(!AppPaths::IsAppExecutionAlias(pattern, attrs), "wildcard cannot select an alias");
+	Check(ShellUrlLaunch::ResolveShellTarget(path, L"runas", L"").disposition == ShellUrlLaunch::TARGET_DIRECT,
+		"alias accepts the same verbs as an EXE");
+	Check(ShellUrlLaunch::ResolveShellTarget(path, L"properties", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH,
+		"alias properties stay with Shell");
+	Check(ShellUrlLaunch::ResolveShellTarget(path, L"pl-unsupported", L"").disposition == ShellUrlLaunch::TARGET_BLOCK,
+		"alias rejects unsupported EXE verbs");
+	std::wstring full;
+	Check(AppPaths::ValidateResolvedBinary(quoted.GetString(), REG_SZ, full) &&
+		!path.CompareNoCase(full.c_str()), "App Paths accepts a registered execution alias");
+}
+
+static void CheckInstalledAlias()
+{
+	WCHAR root[MAX_PATH] = {};
+	const DWORD size = ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\", root, _countof(root));
+	WIN32_FIND_DATAW data = {};
+	if (size && size <= _countof(root))
+	{
+		const HANDLE search = FindFirstFileW(CString(root) + L"*.exe", &data);
+		if (search != INVALID_HANDLE_VALUE)
+		{
+			do
+			{
+				if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+					data.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK)
+				{
+					FindClose(search);
+					const CString path = CString(root) + data.cFileName;
+					if (ShellUiAccess::Requested(path)) CheckUiAccess(path);
+					else CheckAppExecutionAlias(path);
+					return;
+				}
+			} while (FindNextFileW(search, &data));
+			FindClose(search);
+		}
+	}
+	std::cout << "SKIP: no Windows app execution alias found\n";
+}
+
+int wmain(int argc, wchar_t** paths)
 {
 	if (!AfxWinInit(GetModuleHandle(NULL), NULL, GetCommandLine(), 0)) return 2;
 	CoInitialize(NULL);
 	try
 	{
+		if (argc >= 3 && !wcscmp(paths[1], L"--uiaccess"))
+		{
+			for (int i = 2; i < argc; ++i) CheckUiAccess(paths[i]);
+			CoUninitialize();
+			return 0;
+		}
+		if (argc >= 3 && !wcscmp(paths[1], L"--alias"))
+		{
+			for (int i = 2; i < argc; ++i) CheckAppExecutionAlias(paths[i]);
+			CoUninitialize();
+			return 0;
+		}
+		CheckInstalledAlias();
 		const CString exe = L"C:\\Program Files\\Browser\\chrome.exe";
 		const CString url = L"https://example.invalid/login?a=1&b=%PL_URL_TEST%&c=%22x%22&d=%25#fragment";
 		SetEnvironmentVariableW(L"PL_URL_TEST", L"must not appear in URL");
@@ -99,7 +231,20 @@ int wmain()
 
 		WCHAR selfPath[MAX_PATH] = {};
 		Check(GetModuleFileNameW(NULL, selfPath, _countof(selfPath)) > 0, "self exe");
-		Check(ShellUrlLaunch::ResolveShellTarget(selfPath, L"open", L"").disposition == ShellUrlLaunch::TARGET_DIRECT, "PE binary direct");
+		const auto pe = ShellUrlLaunch::ResolveShellTarget(selfPath, L"open", L"");
+		Check(pe.disposition == ShellUrlLaunch::TARGET_DIRECT && pe.executable == selfPath &&
+			!AppPaths::IsAppExecutionAlias(selfPath, GetFileAttributesW(selfPath)), "PE binary direct");
+		const CString emptyExe = dir + L"\\empty.exe";
+		writeUtf8(emptyExe, "");
+		const auto emptyResult = ShellUrlLaunch::ResolveShellTarget(emptyExe, L"open", L"");
+		DeleteFileW(emptyExe);
+		Check(emptyResult.disposition != ShellUrlLaunch::TARGET_DIRECT, "empty exe is not an execution alias");
+		const CString link = dir + L"\\ordinary.lnk";
+		writeUtf8(link, "");
+		const auto linkResult = ShellUrlLaunch::ResolveShellTarget(link, L"open", L"");
+		DeleteFileW(link);
+		Check(linkResult.disposition == ShellUrlLaunch::TARGET_DIRECT && linkResult.executable.IsEmpty(),
+			"shortcut leaves EXE resolution to the helper");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir, L"open", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "directory passthrough");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir, L"opennewwindow", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "directory opennewwindow passthrough");
 		Check(ShellUrlLaunch::ResolveShellTarget(dir, L"open", L"--arg").disposition == ShellUrlLaunch::TARGET_BLOCK, "directory with args blocked");
@@ -128,7 +273,8 @@ int wmain()
 		const CString invalidDir = ShellLaunchDiagnostics::Details(L"CreateProcess", ERROR_DIRECTORY, L"setup.exe\r\n", removed);
 		Check(invalidDir.Find(L"error=267 (") >= 0 && invalidDir.Find(L"cwd=" + removed) >= 0 &&
 			invalidDir.FindOneOf(L"\r\n") < 0, "single-line invalid directory diagnostic");
-		Check(ShellUrlLaunch::ResolveShellTarget(L"shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", L"open", L"").disposition == ShellUrlLaunch::TARGET_DIRECT, "AppsFolder direct");
+		const auto packaged = ShellUrlLaunch::ResolveShellTarget(L"shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", L"open", L"");
+		Check(packaged.disposition == ShellUrlLaunch::TARGET_DIRECT && packaged.executable.IsEmpty(), "AppsFolder direct without an EXE path");
 		Check(ShellUrlLaunch::ResolveShellTarget(L"shell:Downloads", L"open", L"").disposition == ShellUrlLaunch::TARGET_PASSTHROUGH, "shell namespace passthrough");
 		Check(ShellUrlLaunch::ResolveShellTarget(L"javascript:alert(1)", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "javascript URI blocked");
 		Check(ShellUrlLaunch::ResolveShellTarget(L"https://", L"open", L"").disposition == ShellUrlLaunch::TARGET_BLOCK, "empty https authority blocked");
@@ -207,6 +353,7 @@ int wmain()
 		const auto quotedRegAppRes = ShellUrlLaunch::ResolveShellTarget(L"pl-test-app-path.exe", L"open", L"");
 		Check(quotedRegAppRes.disposition == ShellUrlLaunch::TARGET_DIRECT &&
 			quotedRegAppRes.resolvedTarget.CompareNoCase(appPathTarget) == 0, "quoted App Paths registry value resolves");
+		CheckManifestPolicy(appPathTarget, link);
 
 		for (const auto& f : {batFile, metaBatFile, unknownFile, txtFile, appInstallerFile, badUrlFile, jsUrlFile, fileUrlFile}) DeleteFileW(f);
 		RemoveDirectoryW(dir);

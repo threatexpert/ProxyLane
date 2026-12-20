@@ -14,6 +14,7 @@
 #include "InjectDllArm64.h"
 #include "DeferredMitigationPolicy.h"
 #include "ElevatedLauncher.h"
+#include "token.h"
 
 CGlobalProxy *g_pPMGlobalProxy = NULL;
 CHookWinsock *g_pPMHookWs = NULL;
@@ -423,6 +424,7 @@ DWORD WINAPI AttachToI(DWORD dwPid, DWORD dwTid, LPCSTR szPipeName)
 	}
 
 __Cleanup:
+	const DWORD lastError = GetLastError();
 	if (hRemoteThread && dwExitCode != 0xFF01)
 	{
 		// 该线程由本函数以挂起状态创建；注入失败时必须结束它，
@@ -436,6 +438,9 @@ __Cleanup:
 		CloseHandle(hThread);
 	if (hProc)
 		CloseHandle(hProc);
+
+	if (dwExitCode != 0xFF01)
+		SetLastError(lastError);
 
 	return dwExitCode;
 #endif
@@ -480,6 +485,9 @@ void CALLBACK AttachTo(HWND hwnd, HINSTANCE hinst, LPSTR lpszCmdLine, int nCmdSh
 		CloseHandle(process);
 		ExitProcess(result);
 	}
+
+	if (dwTid == 0)
+		GrantPrivilege(SE_DEBUG_NAME, TRUE);
 
 	ExitProcess(AttachToI(dwPid, dwTid, szPipeName));
 }
