@@ -1177,8 +1177,8 @@ struct Manager : Dialog
         if (!problem.empty())
             SetInline(note, problem.c_str(), CStatusLabel::TONE_WARNING);
         else
-            SetInline(note, T(L"匹配的程序仅可访问 127.0.0.1。停止代理后，已添加的防火墙规则仍然生效。",
-                              L"Matched programs can only access 127.0.0.1. Existing rules stay active when the proxy stops."),
+            SetInline(note, T(L"匹配的程序会被阻断直连公网（保留本机与私网地址）。停止代理后，已添加的防火墙规则仍然生效。",
+                              L"Matched programs are blocked from connecting directly to public addresses (loopback and private networks remain allowed). Existing rules stay active when the proxy stops."),
                       CStatusLabel::TONE_NEUTRAL);
     }
     void UpdateText(int id, const CString &text)

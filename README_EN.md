@@ -64,7 +64,7 @@ DoH I/O is driven by socket events. Completion notifies waiting tasks through th
 
 This mode also intercepts ordinary TCP/UDP DNS requests on port 53 from managed applications whose traffic selects a proxy, for both private and public DNS destinations. The hook hands the query to the PL host, which sends it as DoH through the selected chain and returns the full DNS response. It never contacts the original resolver or opens a local port-53 listener. Record types, transaction IDs and remaining TTLs are preserved. Equivalent packets (identical except for ID) share queries across TCP/UDP within the same DoH configuration and chain. Negative, empty and truncated responses are not cached. PTR queries in `in-addr.arpa` for private IPv4 addresses (10/8, 172.16/12, 192.168/16) receive a local REFUSED response without DoH or local-DNS fallback; public PTR queries still use DoH. Invalid queries, zone transfers and updates are rejected; DoH transport failures return SERVFAIL without plain-DNS fallback.
 
-ProxyLane automatically restores the UDP reply source when the Npcap loopback adapter is available. **Restore UDP reply source** under Settings & About shows the current status. Unconnected IPv4 UDP sockets can then receive replies from the original destination IP (including a FakeIP) and port, including DNS replies handled by DoH. Connected sockets continue using the standard relay. When an app binds to a physical interface IP, Windows may reject its send to the loopback relay with `WSAEADDRNOTAVAIL` (10049), before a reply is possible.
+ProxyLane automatically restores the UDP reply source when the Npcap loopback adapter is available. **Restore UDP reply source** under Settings & About shows the current status. Unconnected UDP sockets can then receive replies from the original destination IP (including a FakeIP) and port, including DNS replies handled by DoH. When an app explicitly binds to a non-loopback local unicast IP, ProxyLane binds the local UDP relay to that same local IP (accepting only datagrams from the registered local endpoint) to avoid `WSAEADDRNOTAVAIL` (10049), and Npcap can still restore the original reply source for unconnected sockets. Connected sockets continue using the standard relay.
 
 ProxyLane checks silently at startup. If Npcap is missing, install it from the [official Npcap site](https://npcap.com/#download), then return to Settings & About to check automatically. If permission is required, select **Authorize and retry** and approve the Windows prompt. UDP replies use the local relay while Npcap is unavailable.
 
@@ -119,7 +119,7 @@ After stopping monitoring, choose **Options → View saved recording…** and op
 
 ## Direct connection protection
 
-Under **Settings & About → Direct connection protection**, specify which executables to block from connecting directly to the internet. ProxyLane applies outbound Windows Firewall rules that allow each matching program to connect only to `127.0.0.1`. Connections handled by ProxyLane can reach the internet through its transparent proxy.
+Under **Settings & About → Direct connection protection**, specify which executables to block from connecting directly to the internet. ProxyLane applies outbound Windows Firewall rules that block matching programs from reaching public IPv4/IPv6 addresses while keeping loopback and private/link-local addresses reachable (so apps bound to a local NIC IP can reach ProxyLane's local relay). Connections handled by ProxyLane can reach the internet through its transparent proxy.
 
 **Example paths**
 

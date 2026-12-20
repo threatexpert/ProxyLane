@@ -245,9 +245,19 @@ void Test(bool live)
     Expect(CorrectScope(detached), "native firewall COM accepts outbound all-protocol IPv4/IPv6 scope");
     CComBSTR addresses;
     Check(detached->get_RemoteAddresses(&addresses));
-    Expect(Text(addresses).find(L"::/1") != Text::npos && Text(addresses).find(L"8000::/1") != Text::npos &&
-               Text(addresses).find(L"::/0") == Text::npos,
-           "IPv6 covers both halves without a rejected zero prefix");
+    const Text scopeText(addresses);
+    Expect(scopeText.find(L"0.0.0.0-9.255.255.255") != Text::npos &&
+               scopeText.find(L"11.0.0.0-126.255.255.255") != Text::npos &&
+               scopeText.find(L"172.32.0.0-192.167.255.255") != Text::npos &&
+               scopeText.find(L"192.169.0.0-255.255.255.255") != Text::npos &&
+               scopeText.find(L"::2-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") != Text::npos &&
+               scopeText.find(L"fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff") != Text::npos &&
+               scopeText.find(L"fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") != Text::npos &&
+               scopeText.find(L"::/0") == Text::npos,
+           "public-only IPv4/IPv6 scope excludes loopback and private ranges");
+    Check(detached->put_RemoteAddresses(CComBSTR(L"0.0.0.0-127.0.0.0,127.0.0.2-255.255.255.255,::/1,8000::/1")));
+    Expect(!CorrectScope(detached), "reject legacy 127.0.0.1-only scope so existing rules upgrade");
+    ConfigureScope(detached);
     Check(detached->put_Protocol(1));
     Expect(!CorrectScope(detached), "reject narrower ICMP-only rule");
     auto systemPolicy = StoreFirewall(cfg);

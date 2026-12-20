@@ -4,6 +4,8 @@
 #include "DnsDohRelayHost.cpp"
 #undef PL_DNS_RELAY_HELPERS_ONLY
 #include "../src/ProxyLaneHook/DnsRedirectPolicy.h"
+#include <iphlpapi.h>
+#pragma comment(lib, "iphlpapi.lib")
 
 class SendSettings : public Settings {
 public:
@@ -390,18 +392,63 @@ static SOCKET UdpSocket(int family, bool dualStack)
     return s;
 }
 
-static bool IsRelayAddress(const _SockAddr& address)
+static std::string FindBindableNonLoopbackIPv4()
 {
+    ULONG length = 0;
+    if (GetIpAddrTable(NULL, &length, FALSE) != ERROR_INSUFFICIENT_BUFFER)
+        return std::string();
+    std::vector<BYTE> buffer(length);
+    auto table = reinterpret_cast<MIB_IPADDRTABLE*>(buffer.data());
+    if (GetIpAddrTable(table, &length, FALSE) != NO_ERROR)
+        return std::string();
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const DWORD host = ntohl(table->table[i].dwAddr);
+        const BYTE first = BYTE(host >> 24);
+        if (first == 0 || first == 127 || first >= 224) continue;
+        if (first == 169 && BYTE(host >> 16) == 254) continue;
+        _SockAddr candidate = {};
+        candidate.sa_family = AF_INET;
+        candidate.SetIPLong(table->table[i].dwAddr);
+        candidate.SetPort(0);
+        SOCKET probe = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (probe == INVALID_SOCKET) continue;
+        const bool ok = bind(probe, &candidate, candidate.Size()) == 0;
+        closesocket(probe);
+        if (!ok) continue;
+        char text[64] = {};
+        if (ProxyInetNtopA(AF_INET, candidate.GetAddr(), text, sizeof(text)) && text[0])
+            return text;
+    }
+    return std::string();
+}
+
+static bool IsRelayAddress(const _SockAddr& address, const _SockAddr* expectedRelayIP = nullptr)
+{
+    if (expectedRelayIP && !expectedRelayIP->IsAny() && !expectedRelayIP->IsLoopback()) {
+        if (address.SameAddress(*expectedRelayIP))
+            return true;
+        if (address.IsIPv4Mapped() && expectedRelayIP->IsIPv4() &&
+            address.GetdwIP() == expectedRelayIP->GetdwIP())
+            return true;
+        return false;
+    }
     return address.IsLoopback() || (address.IsIPv4Mapped() && (ntohl(address.GetdwIP()) >> 24) == 127);
 }
 
 static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr target, bool fake, const char* localIP,
     const char* otherIP = "192.0.2.11", int family = AF_INET, bool dualStack = false)
 {
+    _SockAddr boundLocal = {};
+    const bool hasExplicitLocal = localIP && localIP[0] != '\0';
+    if (hasExplicitLocal)
+        Check(boundLocal.SetIP(localIP) != FALSE, "parse explicit local IP");
+    const _SockAddr* expectedRelayIP = (hasExplicitLocal && !boundLocal.IsLoopback()) ? &boundLocal : nullptr;
     if (!fake) {
         // connect() before the first send (like Go's net.Dial("udp")): registration happens
         // before the native connect, but the route must be logged as connected.
         SOCKET c = UdpSocket(family, dualStack);
+        if (hasExplicitLocal)
+            Check(bind(c, &boundLocal, boundLocal.Size()) == 0, "bind connected-first socket to explicit local interface");
         DWORD shortTimeout = 2500;
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (char*)&shortTimeout, sizeof(shortTimeout));
         const LONG before = log.unconnectedRoutes, connectedBefore = log.connectedRoutes;
@@ -414,10 +461,8 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
     }
     const LONG routes = log.unconnectedRoutes;
     SOCKET s = UdpSocket(family, dualStack);
-    if (localIP) {
-        _SockAddr local = {};
-        Check(local.SetIP(localIP) && bind(s, &local, local.Size()) == 0, "bind explicit local interface");
-    }
+    if (hasExplicitLocal)
+        Check(bind(s, &boundLocal, boundLocal.Size()) == 0, "bind explicit local interface");
     DWORD timeout = 2500;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
     char sequence = 'a';
@@ -427,12 +472,12 @@ static void CheckNpcapTransitions(IGlobalProxy* host, UdpLog& log, _SockAddr tar
         Check(sent == 1, "state transition send");
         if (connected) {
             _SockAddr peer = {}; int size = sizeof(peer);
-            Check(getpeername(s, &peer, &size) == 0 && IsRelayAddress(peer) && !(peer == destination), "connected peer is the relay");
+            Check(getpeername(s, &peer, &size) == 0 && IsRelayAddress(peer, expectedRelayIP) && !(peer == destination), "connected peer is the relay");
             Check(recv(s, &reply, 1, 0) == 1 && reply == id, "connected relay reply");
         } else {
             _SockAddr source = {}; int size = sizeof(source);
             Check(recvfrom(s, &reply, 1, 0, &source, &size) == 1 && reply == id, "unconnected UDP reply");
-            Check(restored ? source == destination : IsRelayAddress(source) && !(source == destination),
+            Check(restored ? source == destination : IsRelayAddress(source, expectedRelayIP) && !(source == destination),
                 "reply source follows current mode");
         }
     };
@@ -542,9 +587,36 @@ int main(int argc, char** argv) {
                 "exhausted FakeIP pool does not allocate its broadcast address");
             CheckFakeDns(false, settings.Pool());
         }
-    } else if (settings.mode == "npcap" || settings.mode == "npcap-bound" || settings.mode == "npcap-fakeip") {
+    } else if (settings.mode == "bound-lan") {
+        std::string lanIP = FindBindableNonLoopbackIPv4();
+        if (lanIP.empty()) lanIP = "127.0.0.2";
+        _SockAddr local = {};
+        Check(local.SetIP(lanIP.c_str()) != FALSE, "bound-lan local IP");
+        const _SockAddr* expectedRelayIP = local.IsLoopback() ? nullptr : &local;
+        SOCKET s = UdpSocket(AF_INET, false);
+        Check(bind(s, &local, local.Size()) == 0, "bind non-loopback local IP");
+        DWORD timeout = 2500;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+        char id = 'L', reply = 0;
+        Check(sendto(s, &id, 1, 0, &target, target.Size()) == 1, "bound-lan unconnected sendto");
+        _SockAddr source = {}; int size = sizeof(source);
+        Check(recvfrom(s, &reply, 1, 0, &source, &size) == 1 && reply == id, "bound-lan unconnected reply");
+        Check(IsRelayAddress(source, expectedRelayIP) && !(source == target), "bound-lan relay uses same local IP");
+        Check(connect(s, &target, target.Size()) == 0, "bound-lan connect");
+        id = 'M';
+        Check(send(s, &id, 1, 0) == 1 && recv(s, &reply, 1, 0) == 1 && reply == id, "bound-lan connected echo");
+        closesocket(s);
+    } else if (settings.mode == "npcap" || settings.mode == "npcap-bound" ||
+               settings.mode == "npcap-bound-lan" || settings.mode == "npcap-fakeip") {
         bool fake = settings.mode == "npcap-fakeip";
-        CheckNpcapTransitions(proxy, log, fake ? CheckFakeDns() : target, fake, settings.mode == "npcap-bound" ? "127.0.0.2" : nullptr);
+        std::string localIP;
+        if (settings.mode == "npcap-bound") localIP = "127.0.0.2";
+        else if (settings.mode == "npcap-bound-lan") {
+            localIP = FindBindableNonLoopbackIPv4();
+            if (localIP.empty()) localIP = "127.0.0.2";
+        }
+        CheckNpcapTransitions(proxy, log, fake ? CheckFakeDns() : target, fake,
+            localIP.empty() ? nullptr : localIP.c_str());
     } else if (settings.mode == "npcap6") {
         _SockAddr target6 = {}; target6.SetIP("2001:db8::10"); target6.SetPort(9999);
         CheckNpcapTransitions(proxy, log, target6, false, nullptr, "2001:db8::11", AF_INET6, false);

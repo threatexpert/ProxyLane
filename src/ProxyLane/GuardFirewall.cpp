@@ -6,7 +6,19 @@ namespace Guard
 namespace
 {
 const wchar_t group[] = L"ProxyLane.DirectGuard";
-const wchar_t scope[] = L"0.0.0.0-127.0.0.0,127.0.0.2-255.255.255.255,::/1,8000::/1";
+// Block direct public IPv4/IPv6 egress while keeping loopback, RFC1918 private
+// networks, IPv4 link-local, and IPv6 ULA/link-local reachable so apps bound to
+// a local NIC IP can reach ProxyLane's same-IP local relay.
+const wchar_t scope[] =
+    L"0.0.0.0-9.255.255.255,"
+    L"11.0.0.0-126.255.255.255,"
+    L"128.0.0.0-169.253.255.255,"
+    L"169.255.0.0-172.15.255.255,"
+    L"172.32.0.0-192.167.255.255,"
+    L"192.169.0.0-255.255.255.255,"
+    L"::2-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff,"
+    L"fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff,"
+    L"fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
 using StringProperty = HRESULT (STDMETHODCALLTYPE INetFwRule::*)(BSTR *);
 Text Get(INetFwRule *r, StringProperty prop)
 {
@@ -48,11 +60,23 @@ bool CorrectScope(INetFwRule *r)
         if (!part.IsEmpty())
             fields.insert((LPCWSTR)part);
     }
-    const bool v6 = fields.count(L"::/1") && fields.count(L"8000::/1");
+    static const wchar_t *const expectedFields[] = {
+        L"0.0.0.0-9.255.255.255",
+        L"11.0.0.0-126.255.255.255",
+        L"128.0.0.0-169.253.255.255",
+        L"169.255.0.0-172.15.255.255",
+        L"172.32.0.0-192.167.255.255",
+        L"192.169.0.0-255.255.255.255",
+        L"::2-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        L"fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        L"fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+    };
+    bool allFieldsMatch = fields.size() == _countof(expectedFields);
+    for (size_t i = 0; allFieldsMatch && i < _countof(expectedFields); ++i)
+        allFieldsMatch = fields.count(expectedFields[i]) != 0;
     CComVariant interfaces;
     Check(r->get_Interfaces(&interfaces));
-    return fields.size() == 4 && fields.count(L"0.0.0.0-127.0.0.0") && fields.count(L"127.0.0.2-255.255.255.255") &&
-           v6 && Get(r, &INetFwRule::get_LocalAddresses) == L"*" &&
+    return allFieldsMatch && Get(r, &INetFwRule::get_LocalAddresses) == L"*" &&
            Equal(Get(r, &INetFwRule::get_InterfaceTypes), L"All") &&
            (interfaces.vt == VT_EMPTY || interfaces.vt == VT_NULL) && Get(r, &INetFwRule::get_ServiceName).empty();
 }

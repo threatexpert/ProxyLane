@@ -14,8 +14,45 @@
 #include "QuicBridge.h"
 #include "DohPolicy.h"
 #include "GlobalProxy.h"
+#include "InetCompat.h"
 
 static const DWORD UDP_ASSOCIATION_IDLE_TIMEOUT = 5 * 60 * 1000;
+
+// When an application explicitly bound its UDP socket to a non-loopback local
+// unicast IP (for example 172.16.88.xx), Windows rejects sends from that socket
+// to 127.0.0.1 with WSAEADDRNOTAVAIL (10049). Bind the local relay to the same
+// local unicast IP so the socket can reach the relay and Npcap loopback replies
+// can still restore the original public source address.
+static bool ChooseExplicitRelayBindAddress(const PRCClient &client,
+	char *bindAddress, size_t bindCapacity)
+{
+	if (!bindAddress || bindCapacity == 0)
+		return false;
+	bindAddress[0] = '\0';
+	const int family = client.dstAddr.IsIPv6() ? AF_INET6 : AF_INET;
+	if (client.srcAddr.sa_family != family ||
+		client.srcAddr.IsAny() || client.srcAddr.IsLoopback())
+		return false;
+	if (family == AF_INET)
+	{
+		if ((ntohl(client.srcAddr.GetdwIP()) >> 24) >= 224)
+			return false;
+	}
+	else
+	{
+		const IN6_ADDR *a = client.srcAddr.GetAddr6();
+		if (!a || client.srcAddr.IsIPv4Mapped() || a->u.Byte[0] == 0xff ||
+			IN6_IS_ADDR_LINKLOCAL(a) || IN6_IS_ADDR_SITELOCAL(a))
+			return false;
+	}
+	if (family == AF_INET6)
+		return ProxyInetNtopA(AF_INET6, client.srcAddr.GetAddr6(), bindAddress, bindCapacity) != NULL &&
+			bindAddress[0] != '\0';
+	IN_ADDR addr4 = {};
+	addr4.S_un.S_addr = client.srcAddr.GetdwIP();
+	return ProxyInetNtopA(AF_INET, &addr4, bindAddress, bindCapacity) != NULL &&
+		bindAddress[0] != '\0';
+}
 
 static UdpAssociationPolicy::Destination GetUdpDestination(PRCClient &client)
 {
@@ -179,12 +216,6 @@ BOOL CUdpProxyTask::AddRoute(LPPRCClient lpPRCClient)
 		}
 	}
 
-	CPRCUdpPeer *peer = new CPRCUdpPeer(this);
-	if (!peer)
-		return FALSE;
-	peer->SetIdentity(1);
-	peer->SetPartner(m_pServer);
-
 	CPRCUdpPeer::_CSAddrInfo csai;
 	csai.zero();
 	csai.srcAddr = lpPRCClient->srcAddr;
@@ -194,18 +225,38 @@ BOOL CUdpProxyTask::AddRoute(LPPRCClient lpPRCClient)
 		strncpy(csai.szDomainName, lpPRCClient->szDomainName,
 			sizeof(csai.szDomainName) - 1);
 	}
-	peer->SetAddrInfo(&csai);
+
+	const int routeFamily = lpPRCClient->dstAddr.IsIPv6() ? AF_INET6 : AF_INET;
+	const char *fallbackBind = routeFamily == AF_INET6 ? "::1" : "127.0.0.1";
+	char explicitBind[64] = {};
+	const bool tryExplicitBind = ChooseExplicitRelayBindAddress(
+		*lpPRCClient, explicitBind, sizeof(explicitBind));
+
+	auto createPeer = [&](const char *bindIp, _SockAddr &outAddress) -> CPRCUdpPeer *
+	{
+		CPRCUdpPeer *candidate = new CPRCUdpPeer(this);
+		if (!candidate)
+			return NULL;
+		candidate->SetIdentity(1);
+		candidate->SetPartner(m_pServer);
+		candidate->SetAddrInfo(&csai);
+		int outLength = sizeof(outAddress);
+		if (!candidate->CreateUDPSocket(&outAddress, &outLength, 0,
+			FD_READ | FD_WRITE | FD_OOB | FD_ACCEPT | FD_CONNECT | FD_CLOSE,
+			bindIp, FALSE, routeFamily))
+		{
+			delete candidate;
+			return NULL;
+		}
+		return candidate;
+	};
 
 	_SockAddr routeAddress;
-	int routeAddressLength = sizeof(routeAddress);
-	if (!peer->CreateUDPSocket(&routeAddress, &routeAddressLength, 0,
-		FD_READ | FD_WRITE | FD_OOB | FD_ACCEPT | FD_CONNECT | FD_CLOSE,
-		lpPRCClient->dstAddr.IsIPv6() ? "::1" : "127.0.0.1", FALSE,
-		lpPRCClient->dstAddr.IsIPv6() ? AF_INET6 : AF_INET))
-	{
-		delete peer;
+	CPRCUdpPeer *peer = tryExplicitBind ? createPeer(explicitBind, routeAddress) : NULL;
+	if (!peer)
+		peer = createPeer(fallbackBind, routeAddress);
+	if (!peer)
 		return FALSE;
-	}
 	lpPRCClient->udpAddr = routeAddress;
 
 	UdpRoute route;
@@ -688,6 +739,15 @@ BOOL CUdpProxyTask::ForwardClientDatagram(CPRCUdpPeer *routePeer,
 	{
 		if (it->peer == routePeer)
 		{
+			// When a relay listens on a non-loopback local NIC IP to match an
+			// explicitly bound application socket, only accept datagrams from
+			// that exact registered local endpoint.
+			if (!it->client.udpAddr.IsLoopback() &&
+				(!application.SameAddress(it->client.srcAddr) ||
+				 application.GetPort() != it->client.srcAddr.GetPort()))
+			{
+				return FALSE;
+			}
             // The listener is loopback-only. An application explicitly bound
             // to a local NIC can retain that source IP when sending to it.
             if (DohPolicy::Intercept(it->client, m_ProxyInfo) &&
