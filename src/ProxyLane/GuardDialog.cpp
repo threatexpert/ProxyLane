@@ -1345,7 +1345,8 @@ void ShowManager(HANDLE owner, const Text &root, Worker &worker, HANDLE show, HA
 {
     Manager(owner, root, worker, show, profile).DoModal();
 }
-void ServeGroup(const Group &group, const Text &root, OpenPolicy open)
+void ServeGroup(const Group &group, const Text &root, OpenPolicy open,
+    ExtraServiceFactory extraService, HANDLE owner, DWORD ownerPid, ULONGLONG ownerCreationTime)
 {
     CHandle lifetime(group.Mutex(L"Backend", true)), ready(group.Event(L"Ready", true, true));
     HANDLE election[] = {lifetime, ready};
@@ -1375,6 +1376,9 @@ void ServeGroup(const Group &group, const Text &root, OpenPolicy open)
     bool running = group.Present(L"Profiles");
     if (running) SetEvent(profile);
     Worker worker(root, profile, open, monitoring);
+    std::unique_ptr<ExtraService> extra;
+    if (extraService && owner && ownerPid && ownerCreationTime)
+        extra = extraService(group, owner, ownerPid, ownerCreationTime, done);
     // The dialog has nested modal loops. Track the group's lifetime and profile
     // transitions independently so even an open editor cannot delay updates.
     const DWORD uiThread = GetCurrentThreadId();
@@ -1439,7 +1443,7 @@ void ServeGroup(const Group &group, const Text &root, OpenPolicy open)
         ShowManager(done, root, worker, show, profile);
     }
 }
-int Session(const Text &mode, DWORD pid, bool zh, const Text &root)
+int Session(const Text &mode, DWORD pid, bool zh, const Text &root, ExtraServiceFactory extraService)
 {
     chinese = zh;
     Localization::Initialize(zh ? L"zh-CN" : L"en-US");
@@ -1468,7 +1472,11 @@ int Session(const Text &mode, DWORD pid, bool zh, const Text &root)
             CHandle show(group.Event(L"Show", false));
             SetEvent(show);
         }
-        ServeGroup(group, root, {});
+        FILETIME ownerCreated = {}, ownerExited = {}, ownerKernel = {}, ownerUser = {};
+        const ULONGLONG ownerCreationTime = GetProcessTimes(owner, &ownerCreated, &ownerExited, &ownerKernel, &ownerUser)
+            ? ((static_cast<ULONGLONG>(ownerCreated.dwHighDateTime) << 32) | ownerCreated.dwLowDateTime)
+            : 0;
+        ServeGroup(group, root, {}, extraService, owner, pid, ownerCreationTime);
         return 0;
     }
     catch (const Error &e)

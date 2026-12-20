@@ -9,13 +9,19 @@ class CNpcapUdpReplies
 public:
     CNpcapUdpReplies();
     ~CNpcapUdpReplies();
+    void SetRelay(INpcapUdpRelay* relay);
+    BOOL IsUsingRelay() const { return m_usingRelay != 0; }
     NpcapStatus Configure(NpcapAction action, char* detail, size_t capacity);
     bool Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length);
+    bool DeliverWithStatus(const _SockAddr& source, const _SockAddr& application, const char* data, int length,
+        NpcapStatus* outStatus, char* detail, size_t capacity);
 private:
     void Close();
     NpcapStatus Open(bool interactive, CStringA& error);
     CRITICAL_SECTION m_lock;
     volatile LONG m_enabled = 0;
+    volatile LONG m_usingRelay = 0;
+    INpcapUdpRelay* m_relay = nullptr;
     HMODULE m_library = nullptr;
     void* m_adapter = nullptr;
     int (__cdecl *m_inject)(void*, const void*, size_t) = nullptr;

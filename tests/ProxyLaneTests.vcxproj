@@ -53,6 +53,7 @@
     <ClCompile Include="BrowserLaunchWatchTests.cpp" />
     <ClCompile Include="StoreLaunchHistoryTests.cpp" />
     <ClCompile Include="HookedChildWatchTests.cpp" />
+    <ClCompile Include="AdminHelperTests.cpp" />
     <ClCompile Include="TlsSniSnifferTests.cpp" />
     <ClCompile Include="UdpBlockLogLimiterTests.cpp" />
     <ClCompile Include="UdpBlockLogProbe.cpp" />

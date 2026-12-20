@@ -4,6 +4,7 @@
 #include "ModernUI.h"
 #include "Localization.h"
 #include "DirectGuard.h"
+#include "AdminHelper.h"
 
 namespace
 {
@@ -56,6 +57,8 @@ CMainTab::CMainTab()
 
 CMainTab::~CMainTab()
 {
+	if (g_GlobalProxy)
+		g_GlobalProxy->SetNpcapRelay(nullptr);
 	DirectGuard::Leave();
 	if (m_brandIcon) ::DestroyIcon(m_brandIcon);
 	g_MainTab = NULL;
@@ -120,12 +123,24 @@ BOOL CMainTab::CreateTabCtrl(CWnd* parent)
 	m_guardStatus.SetInlineStyle(TRUE);
 	m_guardStatus.SetBackdropColor(UiTheme::SidebarBackground());
 	m_guardSupported = DirectGuard::Supported();
-	if (m_guardSupported) DirectGuard::Join();
+	if (m_guardSupported)
+	{
+		DirectGuard::Join();
+		if (g_GlobalProxy)
+			g_GlobalProxy->SetNpcapRelay(AdminHelper::NpcapRelay());
+	}
 	const DirectGuard::Status protection = DirectGuard::Read();
 	m_guardWasEnabled = protection.enabled;
+	m_guardBackendSeen = protection.running;
 	UpdateGuardStatus();
+	m_page5.RefreshAdminHelper();
+	m_page5.RefreshNpcap();
 	if (m_guardSupported)
+	{
 		SetTimer(0x1011, 2000, NULL);
+		if (AdminHelper::ShouldAutoStart(protection.enabled) && !protection.running)
+			PostMessage(WM_APP + 184);
+	}
 	RefreshSidebarStatus();
 
 	CWnd* statusParent = GetTopLevelParent();
@@ -399,6 +414,7 @@ void CMainTab::SelectPage(int pageIndex)
 		m_pages[m_currentPage]->ShowWindow(SW_SHOW);
 		if (m_currentPage == PAGE_ABOUT) {
 			m_page5.RefreshLogonStartup();
+			m_page5.RefreshAdminHelper();
 			m_page5.RefreshNpcap();
 		}
 		if (m_currentPage == PAGE_APPLICATIONS)
@@ -525,7 +541,8 @@ void CMainTab::OpenGuardSettings()
 }
 
 LRESULT CMainTab::OnGuardStartup(WPARAM, LPARAM) {
-    if (m_proxyRunning && DirectGuard::Read().enabled) {
+    const DirectGuard::Status s = DirectGuard::Read();
+    if (AdminHelper::ShouldAutoStart(s.enabled) && !s.running) {
         DirectGuard::Open(GetSafeHwnd(), true);
     }
     return 0;
@@ -557,10 +574,18 @@ void CMainTab::UpdateGuardStatus() {
     if (((m_guardStatus.GetStyle() & WS_VISIBLE) != 0) != visible)
         m_guardStatus.ShowWindow(visible ? SW_SHOWNA : SW_HIDE);
     bool prompt = !m_guardWasEnabled && s.enabled;
+    const bool enabledChanged = m_guardWasEnabled != s.enabled;
     m_guardWasEnabled = s.enabled;
+    const bool backendChanged = m_guardBackendSeen != s.running;
     const bool lostBackend = m_guardBackendSeen && !s.running;
     m_guardBackendSeen = s.running;
-    if ((prompt || lostBackend) && m_proxyRunning && s.enabled && !s.running) PostMessage(WM_APP + 184);
+    if (backendChanged || enabledChanged) {
+        if (!s.running) AdminHelper::DisconnectClient();
+        m_page5.RefreshAdminHelper();
+        if (backendChanged) m_page5.RefreshNpcap();
+    }
+    if ((prompt || lostBackend) && AdminHelper::ShouldAutoStart(s.enabled) && !s.running && !s.declined)
+        PostMessage(WM_APP + 184);
     if (prompt) DirectGuard::SuggestLogon(GetSafeHwnd(), m_runningProfileName);
 }
 void CMainTab::OnTimer(UINT_PTR eventId)
@@ -568,7 +593,7 @@ void CMainTab::OnTimer(UINT_PTR eventId)
 	if (eventId == 0x1011) {
         UpdateGuardStatus();
         bool edit = false;
-        if (DirectGuard::RetryPending(edit) && (edit || m_proxyRunning))
+        if (DirectGuard::RetryPending(edit) && (edit || AdminHelper::ShouldAutoStart(DirectGuard::Read().enabled)))
             DirectGuard::Open(GetSafeHwnd(), !edit);
         return;
     }

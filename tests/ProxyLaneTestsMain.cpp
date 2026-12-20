@@ -28,6 +28,7 @@ int BrowserLaunchWatchTestsMain();
 int StoreLaunchHistoryTestsMain();
 int HookedChildWatchTestsMain();
 int TlsSniSnifferTestsMain();
+int AdminHelperTestsMain();
 int UdpBlockLogLimiterTestsMain();
 int UdpBlockLogProbe(const char* output);
 int ExitProcessCleanupTestsMain();
@@ -94,6 +95,7 @@ int main(int argc, char** argv)
 	if (StoreLaunchHistoryTestsMain() != 0) return 1;
 	if (HookedChildWatchTestsMain() != 0) return 1;
 	if (TlsSniSnifferTestsMain() != 0) return 1;
+	if (AdminHelperTestsMain() != 0) return 1;
 	if (UdpBlockLogLimiterTestsMain() != 0)
 		return 1;
 	if (ExitProcessCleanupTestsMain() != 0)

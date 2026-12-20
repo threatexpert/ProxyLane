@@ -146,6 +146,12 @@ class Worker
     unsigned Checked() const;
     bool Applying() const;
 };
+struct ExtraService
+{
+    virtual ~ExtraService() {}
+};
+class Group;
+using ExtraServiceFactory = std::function<std::unique_ptr<ExtraService>(const Group &, HANDLE owner, DWORD ownerPid, ULONGLONG ownerCreationTime, HANDLE done)>;
 void ShowManager(HANDLE owner, const Text &root, Worker &worker, HANDLE show, HANDLE profile);
-int Session(const Text &mode, DWORD pid, bool zh, const Text &root);
+int Session(const Text &mode, DWORD pid, bool zh, const Text &root, ExtraServiceFactory extraService = {});
 } // namespace Guard

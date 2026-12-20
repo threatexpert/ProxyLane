@@ -16,6 +16,7 @@ public:
 
 	enum { IDD = IDD_Page5 };
 	void RefreshLogonStartup();
+	void RefreshAdminHelper();
 	void RefreshNpcap(NpcapAction action = NpcapAction::EnableIfAuthorized);
 
 protected:
@@ -36,8 +37,13 @@ protected:
  bool m_checkingNpcap = false;
  afx_msg void OnNpcapAuthorize();
  afx_msg void OnNpcapWebsite();
- CStatic m_rowDividers[4];
+ CStatic m_rowDividers[5];
  afx_msg void OnDrawItem(int id, LPDRAWITEMSTRUCT item);
+ CStatic m_adminHelperTitle, m_adminHelperDetail;
+ CToggleButton m_adminHelperCheck;
+ CModernButton m_adminHelperAction;
+ afx_msg void OnAdminHelperClick();
+ afx_msg void OnAdminHelperAuthorize();
  CStatic m_guardTitle, m_guardDetail;
  CStatic m_logonTitle, m_logonSubtitle;
  CStatic m_logonProfile, m_logonPath, m_logonDetail;

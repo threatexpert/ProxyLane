@@ -8,3 +8,4 @@ EXPORTS
 	AttachToI
 	ElevatedLaunch
 	ElevatedAttach
+	gp_InjectRunningProcess

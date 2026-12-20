@@ -395,6 +395,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClCompile Include="ProxyLane.cpp" />
     <ClCompile Include="AppLauncher.cpp" />
     <ClCompile Include="ProxyLaneDlg.cpp" />
+    <ClCompile Include="AdminHelper.cpp" />
     <ClCompile Include="DirectGuard.cpp" />
     <ClCompile Include="GuardFiles.cpp" />
     <ClCompile Include="GuardGroup.cpp" />
@@ -426,6 +427,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\scri
     <ClInclude Include="..\ProxyLaneHook\token.h" />
     <ClInclude Include="AppVersion.h" />
     <ClInclude Include="ClipboardText.h" />
+    <ClInclude Include="AdminHelper.h" />
+    <ClInclude Include="AdminHelperProtocol.h" />
     <ClInclude Include="DirectGuard.h" />
     <ClInclude Include="GuardGroup.h" />
     <ClInclude Include="GuardPolicy.h" />

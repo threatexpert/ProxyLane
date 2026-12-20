@@ -7,6 +7,9 @@
 #include "Localization.h"
 #include "ConfigStorage.h"
 #include "ConfigImport.h"
+#include "DirectGuard.h"
+#include "AdminHelper.h"
+#include "../ProxyLaneHook/ElevatedLaunchProtocol.h"
 #include "MainTab.h"
 #include "Page1.h"
 #include "UpdateRelease.h"
@@ -17,8 +20,10 @@ IMPLEMENT_DYNAMIC(CPage5, CModernDialog)
 
 namespace
 {
-	enum { LogonProfileId = 0x2533, LogonPathId, LogonDetailId, LogonTitleId, LogonSubtitleId, GuardTitleId, GuardDetailId,
-        StorageDividerId, StartupDividerId, GuardDividerId, NpcapDividerId };
+	enum { LogonProfileId = 0x2533, LogonPathId, LogonDetailId, LogonTitleId, LogonSubtitleId,
+        AdminHelperTitleId, AdminHelperDetailId, AdminHelperCheckId, AdminHelperActionId,
+        GuardTitleId, GuardDetailId,
+        StorageDividerId, StartupDividerId, AdminHelperDividerId, GuardDividerId, NpcapDividerId };
     enum { NpcapTitleId = 0x2561, NpcapStatusId = 0x2563, NpcapAuthorizeId, NpcapWebsiteId };
 
 	LPCTSTR kProjectUrl = _T("https://github.com/threatexpert/ProxyLane");
@@ -94,6 +99,13 @@ BOOL CPage5::OnInitDialog()
  m_storagePath.Create(ConfigStorage::Path(), child | SS_NOPREFIX | SS_PATHELLIPSIS, CRect(), this, 0x2522);
  for (int i = 0; i < _countof(m_rowDividers); ++i)
   m_rowDividers[i].Create(L"", child | SS_OWNERDRAW, CRect(), this, StorageDividerId + i);
+ m_adminHelperTitle.Create(Localization::Get(L"admin_helper.title"), child | SS_NOPREFIX, CRect(), this, AdminHelperTitleId);
+ m_adminHelperDetail.Create(Localization::Get(L"admin_helper.description"), child | SS_NOPREFIX, CRect(), this, AdminHelperDetailId);
+ m_adminHelperTitle.SetFont(&m_uiFont); m_adminHelperDetail.SetFont(&m_smallFont);
+ m_adminHelperCheck.Create(L"", child | WS_TABSTOP | BS_AUTOCHECKBOX, CRect(), this, AdminHelperCheckId);
+ m_adminHelperCheck.SetFont(&m_uiFont);
+ m_adminHelperAction.Create(Localization::Get(L"admin_helper.authorize"), WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, CRect(), this, AdminHelperActionId);
+ m_adminHelperAction.SetFont(&m_uiFont);
  m_guardTitle.Create(Localization::Get(L"guard.title"), child | SS_NOPREFIX, CRect(), this, GuardTitleId);
  m_guardDetail.Create(Localization::Get(L"guard.description"), child | SS_NOPREFIX, CRect(), this, GuardDetailId);
  m_guardTitle.SetFont(&m_uiFont); m_guardDetail.SetFont(&m_smallFont);
@@ -144,6 +156,7 @@ BOOL CPage5::OnInitDialog()
  // leaving pixels from the previously visible page inside the cards.
  ModifyStyle(WS_CLIPCHILDREN, WS_VSCROLL);
  m_npcapProxy = GetGlobalProxyInstance();
+ RefreshAdminHelper();
  RefreshNpcap();
 	return TRUE;
 }
@@ -157,6 +170,8 @@ BOOL CPage5::PreTranslateMessage(MSG* message)
 }
 
 BEGIN_MESSAGE_MAP(CPage5, CModernDialog)
+ ON_BN_CLICKED(AdminHelperCheckId, &CPage5::OnAdminHelperClick)
+ ON_BN_CLICKED(AdminHelperActionId, &CPage5::OnAdminHelperAuthorize)
  ON_BN_CLICKED(NpcapAuthorizeId, &CPage5::OnNpcapAuthorize)
  ON_BN_CLICKED(NpcapWebsiteId, &CPage5::OnNpcapWebsite)
  ON_BN_CLICKED(IDC_LOGON_STARTUP, &CPage5::OnLogonClick)
@@ -221,6 +236,86 @@ void CPage5::RefreshLogonStartup()
     LayoutAboutPage();
 }
 
+void CPage5::RefreshAdminHelper()
+{
+    if (!m_adminHelperCheck.GetSafeHwnd()) return;
+    const bool supported = DirectGuard::Supported();
+    const bool alreadyElevated = ProxyLaneIsCurrentProcessElevated() != FALSE;
+    const DirectGuard::Status guard = DirectGuard::Read();
+    const bool userEnabled = AdminHelper::UserEnabled();
+    const bool effectiveEnabled = alreadyElevated || (supported && (userEnabled || guard.enabled));
+    const bool lockedByGuard = supported && !alreadyElevated && guard.enabled;
+
+    m_adminHelperCheck.SetCheck(effectiveEnabled ? BST_CHECKED : BST_UNCHECKED);
+    m_adminHelperCheck.EnableWindow(supported && !alreadyElevated && !lockedByGuard);
+
+    LPCTSTR detailKey = L"admin_helper.description";
+    bool showAuthorize = false;
+    if (!supported) {
+        detailKey = L"admin_helper.unsupported";
+    } else if (alreadyElevated) {
+        detailKey = L"admin_helper.already_elevated";
+    } else if (lockedByGuard) {
+        if (guard.running) {
+            detailKey = L"admin_helper.locked_running";
+        } else if (guard.declined) {
+            detailKey = L"admin_helper.declined";
+            showAuthorize = true;
+        } else {
+            detailKey = L"admin_helper.locked_by_guard";
+            showAuthorize = true;
+        }
+    } else if (userEnabled) {
+        if (guard.running) {
+            detailKey = L"admin_helper.running";
+        } else if (guard.declined) {
+            detailKey = L"admin_helper.declined";
+            showAuthorize = true;
+        } else {
+            detailKey = L"admin_helper.pending";
+            showAuthorize = true;
+        }
+    }
+
+    m_adminHelperDetail.SetWindowText(Localization::Get(detailKey));
+    m_adminHelperAction.ShowWindow(showAuthorize ? SW_SHOWNA : SW_HIDE);
+    LayoutAboutPage();
+}
+
+void CPage5::OnAdminHelperClick()
+{
+    if (!DirectGuard::Supported() || ProxyLaneIsCurrentProcessElevated()) {
+        RefreshAdminHelper();
+        return;
+    }
+    const DirectGuard::Status guard = DirectGuard::Read();
+    if (guard.enabled) {
+        RefreshAdminHelper();
+        return;
+    }
+    const bool enable = m_adminHelperCheck.GetCheck() == BST_CHECKED;
+    if (!AdminHelper::SetUserEnabled(enable)) {
+        const DWORD err = GetLastError();
+        RefreshAdminHelper();
+        ReportStorageError(err);
+        return;
+    }
+    if (enable) {
+        DirectGuard::Open(GetSafeHwnd(), true);
+    } else {
+        AdminHelper::DisconnectClient();
+    }
+    RefreshAdminHelper();
+    RefreshNpcap();
+}
+
+void CPage5::OnAdminHelperAuthorize()
+{
+    DirectGuard::Open(GetSafeHwnd(), true);
+    RefreshAdminHelper();
+    RefreshNpcap();
+}
+
 void CPage5::RefreshNpcap(NpcapAction action)
 {
     if (!m_npcapStatus.GetSafeHwnd() || m_checkingNpcap) return;
@@ -236,7 +331,9 @@ void CPage5::RefreshNpcap(NpcapAction action)
     switch (status) {
     case NpcapStatus::Unsupported: key = L"npcap.unsupported"; break;
     case NpcapStatus::Missing: key = L"npcap.missing"; break;
-    case NpcapStatus::Ready: key = L"npcap.ready"; break;
+    case NpcapStatus::Ready:
+        key = (m_npcapProxy && m_npcapProxy->IsNpcapUsingRelay()) ? L"npcap.ready_helper" : L"npcap.ready";
+        break;
     case NpcapStatus::NeedsAuthorization: key = L"npcap.permission"; break;
     case NpcapStatus::Denied: key = L"npcap.denied"; break;
     case NpcapStatus::Cancelled: key = L"npcap.cancelled"; break;
@@ -375,7 +472,7 @@ void CPage5::SetUpdateStatus(const CString& text, bool found, bool failed)
 
 BOOL CPage5::UsesSecondaryText(UINT controlId) const
 {
-	if (controlId == GuardDetailId || controlId == 0x2522 || controlId == 0x2524 || controlId == 0x2527 || controlId == 0x2528) return TRUE;
+	if (controlId == AdminHelperDetailId || controlId == GuardDetailId || controlId == 0x2522 || controlId == 0x2524 || controlId == 0x2527 || controlId == 0x2528) return TRUE;
 	switch (controlId)
 	{
 	case LogonPathId:
@@ -480,6 +577,26 @@ void CPage5::LayoutAboutPage()
  place(LogonDetailId, x + pad, y, inner, statusHeight);
  y += statusHeight;
  divider(StartupDividerId);
+ int helperActionW = 0;
+ if (m_adminHelperAction.GetStyle() & WS_VISIBLE) {
+  CFont* oldFont = dc.SelectObject(&m_uiFont);
+  CString authLabel;
+  m_adminHelperAction.GetWindowText(authLabel);
+  helperActionW = min(inner, dc.GetTextExtent(authLabel).cx + S(24));
+  dc.SelectObject(oldFont);
+ }
+ const int helperRightW = toggleWidth + (helperActionW ? (gap + helperActionW) : 0);
+ const int helperLabelW = max(1, inner - helperRightW - gap);
+ const int helperDetailH = textHeight(AdminHelperDetailId, helperLabelW);
+ const int helperRowH = max(helperActionW ? buttonH : 0, S(22) + helperDetailH);
+ place(AdminHelperTitleId, x + pad, y, helperLabelW, S(22));
+ place(AdminHelperDetailId, x + pad, y + S(22), helperLabelW, helperDetailH);
+ place(AdminHelperCheckId, right - toggleWidth, y, toggleWidth, helperRowH);
+ if (helperActionW) {
+  place(AdminHelperActionId, right - toggleWidth - gap - helperActionW, y + (helperRowH - buttonH) / 2, helperActionW, buttonH);
+ }
+ y += helperRowH;
+ divider(AdminHelperDividerId);
  const int guardButtonW = min(inner, buttonWidth(5));
  const int guardLabelW = max(1, inner - guardButtonW - gap);
  const int guardH = max(buttonH, S(22) + textHeight(GuardDetailId, guardLabelW));

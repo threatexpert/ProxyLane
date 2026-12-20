@@ -26,6 +26,8 @@
 #include "../ProxyLaneHook/ProcessCreationRecording.h"
 #include "../ProxyLaneHook/ProcessCreationSnapshot.h"
 #include "ScopedProcessSuspension.h"
+#include "DirectGuard.h"
+#include "AdminHelper.h"
 
 #include "..\ProxyLaneHook\ProxyModule.h"
 
@@ -4380,6 +4382,41 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 			}
 			else
 			{
+				DWORD helperError = ERROR_GEN_FAILURE;
+				char helperDetail[128] = {};
+				if (AdminHelper::TryAttachUiAccess(target.pid, target.creationTime, pipeName, helperError,
+					helperDetail, sizeof(helperDetail)))
+				{
+					if (helperError == ERROR_SUCCESS)
+					{
+						if (m_processRegistry)
+							m_processRegistry->MarkLateAttached(target.pid, target.creationTime);
+						if (g_MainTab)
+						{
+							CString line;
+							line.Format(L"[Child] %s (%lu) \x00b7 auto-attached via admin helper (parent=%lu)\r\n",
+								target.name.c_str(), target.pid, target.parentPid);
+							g_MainTab->AddLogText(0, line);
+						}
+						continue;
+					}
+					if (helperError == ERROR_NOT_FOUND)
+						continue;
+					if (g_MainTab)
+					{
+						CString line;
+						line.Format(L"[Child] %s (%lu) \x00b7 admin helper declined attach (error=%lu, detail=%hs); falling back to UAC\r\n",
+							target.name.c_str(), target.pid, helperError, helperDetail[0] ? helperDetail : "none");
+						g_MainTab->AddLogText(0, line);
+					}
+				}
+				else if (g_MainTab && DirectGuard::Read().running)
+				{
+					CString line;
+					line.Format(L"[Child] %s (%lu) \x00b7 admin helper call unavailable (detail=%hs); falling back to UAC\r\n",
+						target.name.c_str(), target.pid, helperDetail[0] ? helperDetail : "none");
+					g_MainTab->AddLogText(0, line);
+				}
 				DeniedChildTarget denied;
 				denied.candidate = target;
 				denied.path = imagePath;

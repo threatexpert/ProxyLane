@@ -58,6 +58,10 @@ public:
 	virtual IProxyMonitor* GetMonitorInstance() = 0;
 	virtual IProxyProcessRegistry* GetProcessRegistry() = 0;
 	virtual NpcapStatus ConfigureNpcap(NpcapAction action, char* detail, size_t capacity) = 0;
+	virtual void SetNpcapRelay(INpcapUdpRelay* relay) = 0;
+	virtual BOOL IsNpcapUsingRelay() = 0;
+	virtual BOOL DeliverNpcapUdp(const _SockAddr* source, const _SockAddr* application,
+		const char* data, int length, NpcapStatus* outStatus, char* detail, size_t capacity) = 0;
 };
 
 class IProxyTlsControl

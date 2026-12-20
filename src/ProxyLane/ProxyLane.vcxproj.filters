@@ -53,6 +53,7 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="ProcessListAccessibility.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="AdminHelper.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="DirectGuard.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="GuardFiles.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="GuardGroup.cpp"><Filter>源文件</Filter></ClCompile>
@@ -156,6 +157,8 @@
     </ClInclude>
     <ClInclude Include="ProcessListAccessibility.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="ClipboardText.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="AdminHelper.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="AdminHelperProtocol.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="DirectGuard.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="GuardGroup.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="GuardPolicy.h"><Filter>头文件</Filter></ClInclude>

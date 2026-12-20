@@ -30,3 +30,4 @@ BOOL ProxyLaneInjectSuspendedProcess(
 // Elevated system rundll32 entry point hosted by the matching Hook DLL.
 void CALLBACK ElevatedLaunch(HWND hwnd, HINSTANCE instance, LPSTR commandLine, int showCommand);
 void CALLBACK ElevatedAttach(HWND hwnd, HINSTANCE instance, LPSTR commandLine, int showCommand);
+BOOL WINAPI gp_InjectRunningProcess(HANDLE targetProcess, DWORD processId, LPCSTR pipeName);

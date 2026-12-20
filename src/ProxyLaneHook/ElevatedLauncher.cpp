@@ -654,3 +654,8 @@ void CALLBACK ElevatedAttach(HWND, HINSTANCE, LPSTR commandLine, int)
 		? PROXYLANE_ELEVATED_ATTACH_SUCCESS
 		: PROXYLANE_ELEVATED_ATTACH_PARTIAL_OR_FAILED);
 }
+
+BOOL WINAPI gp_InjectRunningProcess(HANDLE targetProcess, DWORD processId, LPCSTR pipeName)
+{
+	return ProxyLaneInjectRunningProcess(targetProcess, processId, pipeName);
+}

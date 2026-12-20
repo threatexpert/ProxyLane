@@ -40,6 +40,14 @@ public:
 	IProxyProcessRegistry* GetProcessRegistry() override;
 	NpcapStatus ConfigureNpcap(NpcapAction action, char* detail, size_t capacity) override
 	{ return m_npcap.Configure(action, detail, capacity); }
+	void SetNpcapRelay(INpcapUdpRelay* relay) override { m_npcap.SetRelay(relay); }
+	BOOL IsNpcapUsingRelay() override { return m_npcap.IsUsingRelay(); }
+	BOOL DeliverNpcapUdp(const _SockAddr* source, const _SockAddr* application,
+		const char* data, int length, NpcapStatus* outStatus, char* detail, size_t capacity) override
+	{
+		if (!source || !application) return FALSE;
+		return m_npcap.DeliverWithStatus(*source, *application, data, length, outStatus, detail, capacity) ? TRUE : FALSE;
+	}
 	CNpcapUdpReplies& UdpReplies() { return m_npcap; }
 
 private:

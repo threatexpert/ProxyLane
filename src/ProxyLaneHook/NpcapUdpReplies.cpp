@@ -124,9 +124,20 @@ void Put16(BYTE* dst, unsigned value)
 CNpcapUdpReplies::CNpcapUdpReplies() { InitializeCriticalSection(&m_lock); }
 CNpcapUdpReplies::~CNpcapUdpReplies() { Close(); DeleteCriticalSection(&m_lock); }
 
+void CNpcapUdpReplies::SetRelay(INpcapUdpRelay* relay)
+{
+    Guard guard(m_lock);
+    m_relay = relay;
+    if (!relay && m_usingRelay) {
+        InterlockedExchange(&m_usingRelay, 0);
+        if (!m_adapter) InterlockedExchange(&m_enabled, 0);
+    }
+}
+
 void CNpcapUdpReplies::Close()
 {
     InterlockedExchange(&m_enabled, 0);
+    InterlockedExchange(&m_usingRelay, 0);
     if (m_adapter) m_close(m_adapter);
     m_adapter = nullptr;
     if (m_library) FreeLibrary(m_library);
@@ -190,6 +201,24 @@ NpcapStatus CNpcapUdpReplies::Configure(NpcapAction action, char* detail, size_t
         m_error.Empty();
         const bool interactive = action == NpcapAction::AuthorizeAndEnable || action == NpcapAction::AuthorizeAndCheck;
         const bool checkOnly = action == NpcapAction::Check || action == NpcapAction::AuthorizeAndCheck;
+        if (m_relay && NeedsAuthorization()) {
+            char relayDetail[256] = {};
+            const NpcapStatus relayStatus = m_relay->Configure(
+                checkOnly ? NpcapAction::Check : NpcapAction::EnableIfAuthorized,
+                relayDetail, sizeof(relayDetail));
+            if (relayStatus == NpcapStatus::Ready) {
+                Close();
+                m_status = NpcapStatus::Ready;
+                if (!checkOnly) {
+                    InterlockedExchange(&m_usingRelay, 1);
+                    InterlockedExchange(&m_enabled, 1);
+                }
+                if (detail && capacity) strncpy_s(detail, capacity, "", _TRUNCATE);
+                return m_status;
+            }
+            if (relayDetail[0]) m_error = relayDetail;
+        }
+        InterlockedExchange(&m_usingRelay, 0);
         m_status = Open(interactive, m_error);
         if (m_status != NpcapStatus::Ready || (checkOnly && !m_enabled)) Close();
         else InterlockedExchange(&m_enabled, 1);
@@ -197,6 +226,16 @@ NpcapStatus CNpcapUdpReplies::Configure(NpcapAction action, char* detail, size_t
     else if (m_status == NpcapStatus::Missing) m_status = NpcapStatus::Installed;
     if (detail && capacity) strncpy_s(detail, capacity, m_error, _TRUNCATE);
     return m_status;
+}
+
+bool CNpcapUdpReplies::DeliverWithStatus(const _SockAddr& source, const _SockAddr& application, const char* data, int length,
+    NpcapStatus* outStatus, char* detail, size_t capacity)
+{
+    const bool ok = Deliver(source, application, data, length);
+    Guard guard(m_lock);
+    if (outStatus) *outStatus = m_status;
+    if (detail && capacity) strncpy_s(detail, capacity, m_error, _TRUNCATE);
+    return ok;
 }
 
 bool CNpcapUdpReplies::Deliver(const _SockAddr& source, const _SockAddr& application, const char* data, int length)
@@ -210,6 +249,19 @@ bool CNpcapUdpReplies::Deliver(const _SockAddr& source, const _SockAddr& applica
         (!source.IsIPv4() || !source.GetPort() || source.IsAny() || (ntohl(source.GetdwIP()) >> 24) >= 224))
         return false;
     Guard guard(m_lock);
+    if (m_usingRelay && m_relay) {
+        NpcapStatus relayStatus = NpcapStatus::Ready;
+        char relayDetail[256] = {};
+        if (m_relay->Deliver(source, application, data, length, &relayStatus, relayDetail, sizeof(relayDetail)))
+            return true;
+        m_error = relayDetail;
+        if (relayStatus != NpcapStatus::Ready) {
+            m_status = relayStatus;
+            InterlockedExchange(&m_usingRelay, 0);
+            InterlockedExchange(&m_enabled, 0);
+        }
+        return false;
+    }
     if (!m_adapter || !m_enabled) return false;
     const size_t header = v6 ? 40 : 20;
     try {

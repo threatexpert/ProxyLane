@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "DirectGuard.h"
+#include "AdminHelper.h"
 #include "ConfigStorage.h"
 #include "GuardPolicy.h"
 #include "GuardGroup.h"
@@ -54,7 +55,18 @@ bool DirectGuard::Dispatch(LPCWSTR commandLine, int &exitCode)
                  (!wcscmp(args[4], L"zh-CN") || !wcscmp(args[4], L"en-US"));
     exitCode = !Supported() ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
     if (valid && Supported())
-        exitCode = Guard::Session(args[2], wcstoul(args[3], nullptr, 10), !wcscmp(args[4], L"zh-CN"), Guard::Parent(args[5]));
+    {
+        struct AdminHelperService : public Guard::ExtraService
+        {
+            AdminHelper::Server server;
+            AdminHelperService(const Guard::Group &g, HANDLE owner, DWORD pid, ULONGLONG creationTime, HANDLE done)
+                : server(g, owner, pid, creationTime, done) {}
+        };
+        exitCode = Guard::Session(args[2], wcstoul(args[3], nullptr, 10), !wcscmp(args[4], L"zh-CN"), Guard::Parent(args[5]),
+            [](const Guard::Group &g, HANDLE owner, DWORD pid, ULONGLONG creationTime, HANDLE done) -> std::unique_ptr<Guard::ExtraService> {
+                return std::unique_ptr<Guard::ExtraService>(new AdminHelperService(g, owner, pid, creationTime, done));
+            });
+    }
     LocalFree(args);
     return true;
 }
@@ -69,7 +81,11 @@ bool DirectGuard::Join()
     }
     catch (const Guard::Error &) { return false; }
 }
-void DirectGuard::Leave() { client.reset(); }
+void DirectGuard::Leave()
+{
+    AdminHelper::DisconnectClient();
+    client.reset();
+}
 void DirectGuard::SetRunning(bool running)
 {
     proxyRunning = running;
@@ -90,6 +106,7 @@ DirectGuard::Status DirectGuard::Read()
     {
         status.running = client && client->Ready();
         status.monitoring = status.running && client->Monitoring();
+        status.declined = client && !status.running && client->Declined();
         const Guard::Text root = Guard::Parent(ConfigStorage::Path().GetString());
         if (root.empty()) return status;
         const auto stamp = Guard::FileStamp(Guard::Join(root, Guard::configFilename));
@@ -117,6 +134,15 @@ DirectGuard::Status DirectGuard::Read()
     return status;
 }
 
+bool DirectGuard::HelperPipeName(std::wstring &pipeName)
+{
+    pipeName.clear();
+    if (!Supported() || !client || !client->Ready())
+        return false;
+    pipeName = AdminHelperProtocol::PipeNameFromGroupName(client->GroupEventName(L"AdminHelper"));
+    return !pipeName.empty();
+}
+
 void DirectGuard::Open(HWND owner, bool startup)
 {
     if (!Supported())
@@ -126,7 +152,7 @@ void DirectGuard::Open(HWND owner, bool startup)
         return;
     }
     const Status status = Read();
-    if (startup && !status.enabled)
+    if (startup && !AdminHelper::ShouldAutoStart(status.enabled))
         return;
     try
     {
