@@ -278,8 +278,6 @@ struct Worker::Impl
             }
             else
             {
-                if (!ledger.count(path))
-                    Save(e);
                 EnsureRule(path, verified, true);
                 e.state = health.empty() ? L"active" : L"failed";
                 e.error = health;
@@ -573,8 +571,16 @@ struct Worker::Impl
             firewall = open ? open() : StoreFirewall(config);
             // The firewall persists independently of a portable drive or its status cache.
             const auto snapshot = firewall->Inspect(&config);
+            struct EndInspection
+            {
+                Policy *policy;
+                ~EndInspection()
+                {
+                    if (policy) policy->FinishInspection();
+                }
+            } endInspection{firewall.get()};
             for (const auto &path : snapshot.installed)
-                if (!ledger.count(path)) Save({path, L"pending", {}, 0});
+                if (!ledger.count(path)) ledger.emplace(path, Entry{path, L"pending", {}, 0});
             health = firewall->Health();
             problem = health;
             checked = 0;

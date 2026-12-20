@@ -257,6 +257,70 @@ void Test(bool live)
            "public-only IPv4/IPv6 scope excludes loopback and private ranges");
     Check(detached->put_RemoteAddresses(CComBSTR(L"0.0.0.0-127.0.0.0,127.0.0.2-255.255.255.255,::/1,8000::/1")));
     Expect(!CorrectScope(detached), "reject legacy 127.0.0.1-only scope so existing rules upgrade");
+    {
+        struct CountingRule : INetFwRule
+        {
+            INetFwRule *inner;
+            unsigned puts = 0;
+            explicit CountingRule(INetFwRule *r) : inner(r) {}
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override { return inner->QueryInterface(riid, ppv); }
+            ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+            ULONG STDMETHODCALLTYPE Release() override { return 1; }
+            HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT *pctinfo) override { return inner->GetTypeInfoCount(pctinfo); }
+            HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT i, LCID l, ITypeInfo **pp) override { return inner->GetTypeInfo(i, l, pp); }
+            HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID r, LPOLESTR *n, UINT c, LCID l, DISPID *d) override { return inner->GetIDsOfNames(r, n, c, l, d); }
+            HRESULT STDMETHODCALLTYPE Invoke(DISPID d, REFIID r, LCID l, WORD w, DISPPARAMS *p, VARIANT *v, EXCEPINFO *e, UINT *a) override { return inner->Invoke(d, r, l, w, p, v, e, a); }
+            HRESULT STDMETHODCALLTYPE get_Name(BSTR *v) override { return inner->get_Name(v); }
+            HRESULT STDMETHODCALLTYPE put_Name(BSTR v) override { ++puts; return inner->put_Name(v); }
+            HRESULT STDMETHODCALLTYPE get_Description(BSTR *v) override { return inner->get_Description(v); }
+            HRESULT STDMETHODCALLTYPE put_Description(BSTR v) override { ++puts; return inner->put_Description(v); }
+            HRESULT STDMETHODCALLTYPE get_ApplicationName(BSTR *v) override { return inner->get_ApplicationName(v); }
+            HRESULT STDMETHODCALLTYPE put_ApplicationName(BSTR v) override { ++puts; return inner->put_ApplicationName(v); }
+            HRESULT STDMETHODCALLTYPE get_ServiceName(BSTR *v) override { return inner->get_ServiceName(v); }
+            HRESULT STDMETHODCALLTYPE put_ServiceName(BSTR v) override { ++puts; return inner->put_ServiceName(v); }
+            HRESULT STDMETHODCALLTYPE get_Protocol(LONG *v) override { return inner->get_Protocol(v); }
+            HRESULT STDMETHODCALLTYPE put_Protocol(LONG v) override { ++puts; return inner->put_Protocol(v); }
+            HRESULT STDMETHODCALLTYPE get_LocalPorts(BSTR *v) override { return inner->get_LocalPorts(v); }
+            HRESULT STDMETHODCALLTYPE put_LocalPorts(BSTR v) override { ++puts; return inner->put_LocalPorts(v); }
+            HRESULT STDMETHODCALLTYPE get_RemotePorts(BSTR *v) override { return inner->get_RemotePorts(v); }
+            HRESULT STDMETHODCALLTYPE put_RemotePorts(BSTR v) override { ++puts; return inner->put_RemotePorts(v); }
+            HRESULT STDMETHODCALLTYPE get_LocalAddresses(BSTR *v) override { return inner->get_LocalAddresses(v); }
+            HRESULT STDMETHODCALLTYPE put_LocalAddresses(BSTR v) override { ++puts; return inner->put_LocalAddresses(v); }
+            HRESULT STDMETHODCALLTYPE get_RemoteAddresses(BSTR *v) override { return inner->get_RemoteAddresses(v); }
+            HRESULT STDMETHODCALLTYPE put_RemoteAddresses(BSTR v) override { ++puts; return inner->put_RemoteAddresses(v); }
+            HRESULT STDMETHODCALLTYPE get_IcmpTypesAndCodes(BSTR *v) override { return inner->get_IcmpTypesAndCodes(v); }
+            HRESULT STDMETHODCALLTYPE put_IcmpTypesAndCodes(BSTR v) override { ++puts; return inner->put_IcmpTypesAndCodes(v); }
+            HRESULT STDMETHODCALLTYPE get_Direction(NET_FW_RULE_DIRECTION *v) override { return inner->get_Direction(v); }
+            HRESULT STDMETHODCALLTYPE put_Direction(NET_FW_RULE_DIRECTION v) override { ++puts; return inner->put_Direction(v); }
+            HRESULT STDMETHODCALLTYPE get_Interfaces(VARIANT *v) override { return inner->get_Interfaces(v); }
+            HRESULT STDMETHODCALLTYPE put_Interfaces(VARIANT v) override { ++puts; return inner->put_Interfaces(v); }
+            HRESULT STDMETHODCALLTYPE get_InterfaceTypes(BSTR *v) override { return inner->get_InterfaceTypes(v); }
+            HRESULT STDMETHODCALLTYPE put_InterfaceTypes(BSTR v) override { ++puts; return inner->put_InterfaceTypes(v); }
+            HRESULT STDMETHODCALLTYPE get_Enabled(VARIANT_BOOL *v) override { return inner->get_Enabled(v); }
+            HRESULT STDMETHODCALLTYPE put_Enabled(VARIANT_BOOL v) override { ++puts; return inner->put_Enabled(v); }
+            HRESULT STDMETHODCALLTYPE get_Grouping(BSTR *v) override { return inner->get_Grouping(v); }
+            HRESULT STDMETHODCALLTYPE put_Grouping(BSTR v) override { ++puts; return inner->put_Grouping(v); }
+            HRESULT STDMETHODCALLTYPE get_Profiles(long *v) override { return inner->get_Profiles(v); }
+            HRESULT STDMETHODCALLTYPE put_Profiles(long v) override { ++puts; return inner->put_Profiles(v); }
+            HRESULT STDMETHODCALLTYPE get_EdgeTraversal(VARIANT_BOOL *v) override { return inner->get_EdgeTraversal(v); }
+            HRESULT STDMETHODCALLTYPE put_EdgeTraversal(VARIANT_BOOL v) override { ++puts; return inner->put_EdgeTraversal(v); }
+            HRESULT STDMETHODCALLTYPE get_Action(NET_FW_ACTION *v) override { return inner->get_Action(v); }
+            HRESULT STDMETHODCALLTYPE put_Action(NET_FW_ACTION v) override { ++puts; return inner->put_Action(v); }
+        };
+        CountingRule counting(detached);
+        Check(RepairScope(&counting));
+        Expect(counting.puts == 1 && CorrectScope(detached),
+               "dirty-only RepairScope writes only RemoteAddresses when upgrading legacy scope");
+        counting.puts = 0;
+        Check(RepairScope(&counting));
+        Expect(counting.puts == 0 && CorrectScope(detached),
+               "dirty-only RepairScope performs zero writes when scope already matches");
+        Check(detached->put_Enabled(VARIANT_FALSE));
+        counting.puts = 0;
+        Check(RepairScope(&counting));
+        Expect(counting.puts == 1 && CorrectScope(detached),
+               "dirty-only RepairScope writes only Enabled when re-enabling a rule");
+    }
     ConfigureScope(detached);
     Check(detached->put_Protocol(1));
     Expect(!CorrectScope(detached), "reject narrower ICMP-only rule");
@@ -310,6 +374,16 @@ void Test(bool live)
             f->Ensure(app, cfg.GroupsFor(app));
             f->Verify(app);
             Expect(f->Inspect(&cfg).verified.count(app) != 0, "repaired block passes the next enumeration");
+            Check(rules->Item(CComBSTR(combined.c_str()), &block));
+            Check(block->put_RemoteAddresses(CComBSTR(L"0.0.0.0-127.0.0.0,127.0.0.2-255.255.255.255,::/1,8000::/1")));
+            snapshot = f->Inspect(&cfg);
+            Expect(snapshot.installed.count(app) && !snapshot.verified.count(app), "detect legacy scope on recheck");
+            Check(rules->Remove(CComBSTR(combined.c_str())));
+            f->Ensure(app, cfg.GroupsFor(app));
+            f->FinishInspection();
+            StoreFirewall(cfg)->Verify(app);
+            Expect(f->Inspect(&cfg).verified.count(app) != 0,
+                   "cached repair falls back cleanly if rule was deleted after Inspect");
             f->Ensure(app, L"办公|工具");
             Expect(installed(changed) && !installed(combined), "change group on existing block after restart");
             f->Ensure(app, L"办公|工具");
@@ -348,6 +422,16 @@ void Test(bool live)
     CHandle profile(CreateEventW(nullptr, TRUE, TRUE, nullptr));
     CHandle monitoring(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     State state;
+    std::atomic<bool> pendingDiskEntrySeen{false};
+    state.beforeEnsure = [&](const Text &path) {
+        if (Equal(path, app))
+        {
+            auto rows = ReadLedger(root);
+            auto it = rows.find(app);
+            if (it != rows.end() && it->second.state == L"pending")
+                pendingDiskEntrySeen = true;
+        }
+    };
     auto row = [&](const Text &p) {
         auto ledger = ReadLedger(root);
         auto it = ledger.find(p);
@@ -362,6 +446,11 @@ void Test(bool live)
         Worker w(root, profile, [&] { return std::unique_ptr<Policy>(new Fake(state)); }, monitoring);
         Wait([&] { return state.Has(app) && state.Has(other) && row(OwnImage()).state == L"self"; },
              "initial apply and self-exclusion");
+        Expect(!pendingDiskEntrySeen, "initial apply avoids redundant pending entry write before EnsureRule");
+        {
+            std::lock_guard<std::mutex> lock(state.lock);
+            state.beforeEnsure = nullptr;
+        }
         Expect(state.Group(app) == L"A / B" && state.Group(other) == L"B", "aggregate overlapping groups per path");
         Wait([&] { return WaitForSingleObject(monitoring, 0) == WAIT_OBJECT_0 && w.Monitoring(); },
              "signal live protection after initial scan and watcher setup");

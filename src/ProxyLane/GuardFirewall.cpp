@@ -26,7 +26,106 @@ Text Get(INetFwRule *r, StringProperty prop)
     Check((r->*prop)(&value));
     return value ? Text(value) : Text();
 }
+bool RemoteAddressesMatch(const Text &raw)
+{
+    CString addresses(raw.c_str());
+    int pos = 0;
+    Paths fields;
+    while (pos >= 0)
+    {
+        CString part = addresses.Tokenize(L",", pos);
+        part.Trim();
+        if (!part.IsEmpty())
+            fields.insert((LPCWSTR)part);
+    }
+    static const wchar_t *const expectedFields[] = {
+        L"0.0.0.0-9.255.255.255",
+        L"11.0.0.0-126.255.255.255",
+        L"128.0.0.0-169.253.255.255",
+        L"169.255.0.0-172.15.255.255",
+        L"172.32.0.0-192.167.255.255",
+        L"192.169.0.0-255.255.255.255",
+        L"::2-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        L"fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        L"fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+    };
+    if (fields.size() != _countof(expectedFields))
+        return false;
+    for (size_t i = 0; i < _countof(expectedFields); ++i)
+        if (!fields.count(expectedFields[i]))
+            return false;
+    return true;
+}
 } // namespace
+// On a live INetFwRule retrieved from Windows Firewall, every put_*() commits a
+// synchronous WFP policy update via mpssvc. Only write properties that differ.
+HRESULT RepairScope(INetFwRule *r)
+{
+    NET_FW_RULE_DIRECTION direction;
+    NET_FW_ACTION action;
+    long protocol, profiles;
+    VARIANT_BOOL enabled;
+    Check(r->get_Direction(&direction));
+    Check(r->get_Protocol(&protocol));
+    Check(r->get_Profiles(&profiles));
+    Check(r->get_Action(&action));
+    Check(r->get_Enabled(&enabled));
+    HRESULT hr = S_OK;
+    if (direction != NET_FW_RULE_DIR_OUT)
+    {
+        hr = r->put_Direction(NET_FW_RULE_DIR_OUT);
+        if (FAILED(hr)) return hr;
+    }
+    if (protocol != NET_FW_IP_PROTOCOL_ANY)
+    {
+        hr = r->put_Protocol(NET_FW_IP_PROTOCOL_ANY);
+        if (FAILED(hr)) return hr;
+    }
+    if (!RemoteAddressesMatch(Get(r, &INetFwRule::get_RemoteAddresses)))
+    {
+        hr = r->put_RemoteAddresses(CComBSTR(scope));
+        if (FAILED(hr)) return hr;
+    }
+    if ((profiles & 7) != 7)
+    {
+        hr = r->put_Profiles(NET_FW_PROFILE2_ALL);
+        if (FAILED(hr)) return hr;
+    }
+    if (action != NET_FW_ACTION_BLOCK)
+    {
+        hr = r->put_Action(NET_FW_ACTION_BLOCK);
+        if (FAILED(hr)) return hr;
+    }
+    if (Get(r, &INetFwRule::get_LocalAddresses) != L"*")
+    {
+        hr = r->put_LocalAddresses(CComBSTR(L"*"));
+        if (FAILED(hr)) return hr;
+    }
+    if (!Equal(Get(r, &INetFwRule::get_InterfaceTypes), L"All"))
+    {
+        hr = r->put_InterfaceTypes(CComBSTR(L"All"));
+        if (FAILED(hr)) return hr;
+    }
+    CComVariant interfaces;
+    Check(r->get_Interfaces(&interfaces));
+    if (interfaces.vt != VT_EMPTY && interfaces.vt != VT_NULL)
+    {
+        CComVariant empty;
+        hr = r->put_Interfaces(empty);
+        if (FAILED(hr)) return hr;
+    }
+    if (!Get(r, &INetFwRule::get_ServiceName).empty())
+    {
+        hr = r->put_ServiceName(CComBSTR(L""));
+        if (FAILED(hr)) return hr;
+    }
+    if (!enabled)
+    {
+        hr = r->put_Enabled(VARIANT_TRUE);
+        if (FAILED(hr)) return hr;
+    }
+    return S_OK;
+}
 void ConfigureScope(INetFwRule *r)
 {
     Check(r->put_Direction(NET_FW_RULE_DIR_OUT));
@@ -50,33 +149,10 @@ bool CorrectScope(INetFwRule *r)
     if (!enabled || direction != NET_FW_RULE_DIR_OUT || action != NET_FW_ACTION_BLOCK ||
         protocol != NET_FW_IP_PROTOCOL_ANY || (profiles & 7) != 7)
         return false;
-    CString addresses(Get(r, &INetFwRule::get_RemoteAddresses).c_str());
-    int pos = 0;
-    Paths fields;
-    while (pos >= 0)
-    {
-        CString part = addresses.Tokenize(L",", pos);
-        part.Trim();
-        if (!part.IsEmpty())
-            fields.insert((LPCWSTR)part);
-    }
-    static const wchar_t *const expectedFields[] = {
-        L"0.0.0.0-9.255.255.255",
-        L"11.0.0.0-126.255.255.255",
-        L"128.0.0.0-169.253.255.255",
-        L"169.255.0.0-172.15.255.255",
-        L"172.32.0.0-192.167.255.255",
-        L"192.169.0.0-255.255.255.255",
-        L"::2-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-        L"fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-        L"fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
-    };
-    bool allFieldsMatch = fields.size() == _countof(expectedFields);
-    for (size_t i = 0; allFieldsMatch && i < _countof(expectedFields); ++i)
-        allFieldsMatch = fields.count(expectedFields[i]) != 0;
     CComVariant interfaces;
     Check(r->get_Interfaces(&interfaces));
-    return allFieldsMatch && Get(r, &INetFwRule::get_LocalAddresses) == L"*" &&
+    return RemoteAddressesMatch(Get(r, &INetFwRule::get_RemoteAddresses)) &&
+           Get(r, &INetFwRule::get_LocalAddresses) == L"*" &&
            Equal(Get(r, &INetFwRule::get_InterfaceTypes), L"All") &&
            (interfaces.vt == VT_EMPTY || interfaces.vt == VT_NULL) && Get(r, &INetFwRule::get_ServiceName).empty();
 }
@@ -89,7 +165,11 @@ class Firewall : public Policy
     // The ledger identity is the path hash. Group names can change independently.
     // Index grouped display names once per reconciliation, including after a restart.
     std::map<Text, Text, Less> groupedNames;
+    // One-shot inspection cache active only during a Full() pass after Inspect(&config).
+    std::map<Text, CComPtr<INetFwRule>, Less> pendingRepair;
+    Paths knownNames;
     bool indexed = false;
+    bool snapshotActive = false;
     Text owner;
     Text RuleId(const Text &path) const
     {
@@ -105,6 +185,8 @@ class Firewall : public Policy
         if (!it)
             Check(E_NOINTERFACE);
         std::map<Text, Text, Less> names;
+        std::map<Text, CComPtr<INetFwRule>, Less> repair;
+        Paths allNames;
         for (;;)
         {
             CComVariant item;
@@ -116,7 +198,10 @@ class Firewall : public Policy
             if (!rule)
                 continue;
             Text name = Get(rule, &INetFwRule::get_Name);
-            if (name.compare(0, wcslen(group), group)) continue;
+            const size_t groupLen = wcslen(group);
+            if (name.size() < groupLen || Compare(name.data(), (int)groupLen, group, (int)groupLen) != 0) continue;
+            allNames.insert(name);
+            if (name.compare(0, groupLen, group)) continue;
             if (Get(rule, &INetFwRule::get_Grouping) != group) continue;
             Text app = Get(rule, &INetFwRule::get_ApplicationName);
             if (app.empty()) continue;
@@ -129,23 +214,47 @@ class Firewall : public Policy
             if (!snapshot.installed.insert(app).second)
             {
                 snapshot.verified.erase(app);
+                repair.erase(app);
                 continue;
             }
-            if (!config || name != DisplayName(app, config->GroupsFor(app), id))
+            if (!config)
                 continue;
-            try
+            bool verified = false;
+            if (name == DisplayName(app, config->GroupsFor(app), id))
             {
-                if (CorrectScope(rule))
-                    snapshot.verified.insert(app);
+                try
+                {
+                    if (CorrectScope(rule))
+                    {
+                        snapshot.verified.insert(app);
+                        verified = true;
+                    }
+                }
+                catch (const Error &)
+                {
+                    // Retry this path individually so one unreadable rule cannot abort the scan.
+                }
             }
-            catch (const Error &)
-            {
-                // Retry this path individually so one unreadable rule cannot abort the scan.
-            }
+            if (!verified)
+                repair[app] = rule;
         }
         groupedNames.swap(names);
+        knownNames.swap(allNames);
+        pendingRepair.swap(repair);
         indexed = true;
+        snapshotActive = (config != nullptr);
         return snapshot;
+    }
+    void FinishInspection() override
+    {
+        pendingRepair.clear();
+        snapshotActive = false;
+    }
+    CComPtr<INetFwRule> LookupOwned(const Text &path, const Text &name)
+    {
+        if (snapshotActive && !knownNames.count(name))
+            return nullptr;
+        return Owned(path, CComBSTR(name.c_str()));
     }
     Text CurrentName(const Text &path)
     {
@@ -222,73 +331,95 @@ class Firewall : public Policy
         Text current = CurrentName(path);
         Text target = DisplayName(path, groups, RuleId(path));
         CComBSTR id(target.c_str());
-        auto r = Owned(path, CComBSTR(current.c_str()));
-        bool add = !r;
-        if (add && !createIfMissing)
-            return;
-        if (current != target)
+        for (int attempt = 0; attempt < 2; ++attempt)
         {
-            // A name-only update leaves the existing outbound block in force.
-            auto existing = Owned(path, id);
-            if (existing && r && !Equal(current, target))
-                throw Error{T(L"存在重复的防护规则", L"Duplicate protection rules")};
-            if (!r && existing)
+            CComPtr<INetFwRule> r;
+            bool fromCache = false;
+            if (attempt == 0 && snapshotActive)
             {
-                r = existing;
-                add = false;
+                auto cached = pendingRepair.find(path);
+                if (cached != pendingRepair.end())
+                {
+                    r = cached->second;
+                    pendingRepair.erase(cached);
+                    fromCache = true;
+                }
             }
-            if (r)
-            {
-                Check(r->put_Name(id));
-                if (groups.empty()) groupedNames.erase(path);
-                else groupedNames[path] = target;
-            }
-        }
-        if (add)
-        {
-            Check(r.CoCreateInstance(__uuidof(NetFwRule)));
-            Check(r->put_Name(id));
-            Check(r->put_Grouping(CComBSTR(group)));
-            Check(r->put_Description(CComBSTR((L"ProxyLane direct connection protection: " + path).c_str())));
-            Check(r->put_ApplicationName(CComBSTR(path.c_str())));
-        }
-        else
-        {
-            if (CorrectScope(r))
+            if (!r)
+                r = attempt == 0 ? LookupOwned(path, current) : Owned(path, CComBSTR(current.c_str()));
+            bool add = !r;
+            if (add && !createIfMissing)
                 return;
-            Check(r->put_LocalAddresses(CComBSTR(L"*")));
-            Check(r->put_InterfaceTypes(CComBSTR(L"All")));
-            CComVariant v;
-            Check(r->get_Interfaces(&v));
-            if (v.vt != VT_EMPTY && v.vt != VT_NULL)
+            if (current != target)
             {
-                CComVariant empty;
-                Check(r->put_Interfaces(empty));
+                // A name-only update leaves the existing outbound block in force.
+                auto existing = attempt == 0 ? LookupOwned(path, target) : Owned(path, id);
+                if (existing && r && !Equal(current, target))
+                    throw Error{T(L"存在重复的防护规则", L"Duplicate protection rules")};
+                if (!r && existing)
+                {
+                    r = existing;
+                    add = false;
+                    fromCache = false;
+                }
+                if (r)
+                {
+                    const HRESULT hr = r->put_Name(id);
+                    if (fromCache && FAILED(hr))
+                    {
+                        knownNames.erase(current);
+                        continue;
+                    }
+                    Check(hr);
+                    knownNames.erase(current);
+                    knownNames.insert(target);
+                    if (groups.empty()) groupedNames.erase(path);
+                    else groupedNames[path] = target;
+                }
             }
-            if (!Get(r, &INetFwRule::get_ServiceName).empty())
-                Check(r->put_ServiceName(CComBSTR(L"")));
+            if (add)
+            {
+                Check(r.CoCreateInstance(__uuidof(NetFwRule)));
+                Check(r->put_Name(id));
+                Check(r->put_Grouping(CComBSTR(group)));
+                Check(r->put_Description(CComBSTR((L"ProxyLane direct connection protection: " + path).c_str())));
+                Check(r->put_ApplicationName(CComBSTR(path.c_str())));
+                ConfigureScope(r);
+                try
+                {
+                    Check(rules->Add(r));
+                }
+                catch (const Error &error)
+                {
+                    throw Error{Text(T(L"写入出站阻止规则失败：", L"Could not add outbound block rule: ")) + error.message};
+                }
+            }
+            else
+            {
+                const HRESULT hr = RepairScope(r);
+                if (fromCache && FAILED(hr))
+                {
+                    knownNames.erase(current);
+                    knownNames.erase(target);
+                    continue;
+                }
+                Check(hr);
+            }
+            knownNames.insert(target);
+            if (groups.empty()) groupedNames.erase(path);
+            else groupedNames[path] = target;
+            if (!CorrectScope(r))
+                throw Error{T(L"规则缺失、已禁用或范围有变化", L"Rule missing, disabled or changed")};
+            return;
         }
-        ConfigureScope(r);
-        if (add)
-        {
-            try
-            {
-                Check(rules->Add(r));
-            }
-            catch (const Error &error)
-            {
-                throw Error{Text(T(L"写入出站阻止规则失败：", L"Could not add outbound block rule: ")) + error.message};
-            }
-        }
-        if (groups.empty()) groupedNames.erase(path);
-        else groupedNames[path] = target;
-        Verify(path);
     }
     void Remove(const Text &path) override
     {
-        CComBSTR id(CurrentName(path).c_str());
-        if (Owned(path, id))
-            Check(rules->Remove(id));
+        const Text current = CurrentName(path);
+        pendingRepair.erase(path);
+        if (LookupOwned(path, current))
+            Check(rules->Remove(CComBSTR(current.c_str())));
+        knownNames.erase(current);
         groupedNames.erase(path);
     }
 };

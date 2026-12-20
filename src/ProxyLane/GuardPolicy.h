@@ -81,7 +81,7 @@ extern const wchar_t configFilename[];
 void UseOwnerToken(HANDLE process);
 Text ExpandPathVariables(const Text &pattern);
 Text ReadTextFile(const Text &path);
-void WriteTextFile(const Text &path, const Text &value);
+void WriteTextFile(const Text &path, const Text &value, bool durable = true);
 ULONGLONG FileStamp(const Text &path);
 HANDLE WatchConfigFolder(const Text &root);
 Text NewId();
@@ -120,12 +120,14 @@ class Policy
     {
     }
     virtual FirewallSnapshot Inspect(const Config *config) { return {}; }
+    virtual void FinishInspection() {}
     virtual Text Health() = 0;
     virtual void Ensure(const Text &path, const Text &groups = {}, bool createIfMissing = true) = 0;
     virtual void Remove(const Text &path) = 0;
     virtual void Verify(const Text &path) = 0;
 };
 void ConfigureScope(INetFwRule *rule);
+HRESULT RepairScope(INetFwRule *rule);
 bool CorrectScope(INetFwRule *rule);
 std::unique_ptr<Policy> StoreFirewall(const Config &config);
 using OpenPolicy = std::function<std::unique_ptr<Policy>()>;

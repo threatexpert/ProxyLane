@@ -172,7 +172,7 @@ Text ReadTextFile(const Text &path)
     if (text.empty()) Win(ERROR_INVALID_DATA);
     return text;
 }
-void WriteTextFile(const Text &path, const Text &value)
+void WriteTextFile(const Text &path, const Text &value, bool durable)
 {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), (int)value.size(), nullptr, 0, nullptr, nullptr);
     if (!n) Win(GetLastError());
@@ -186,16 +186,17 @@ void WriteTextFile(const Text &path, const Text &value)
     CHandle file(h);
     DWORD written = 0;
     DWORD e = ERROR_SUCCESS;
-    if (!WriteFile(file, bytes.data(), n, &written, nullptr) || !FlushFileBuffers(file)) e = GetLastError();
+    if (!WriteFile(file, bytes.data(), n, &written, nullptr) || (durable && !FlushFileBuffers(file))) e = GetLastError();
     else if (written != (DWORD)n) e = ERROR_WRITE_FAULT;
     file.Close();
     if (!e)
     {
         const Text destination = FileName(path);
+        const DWORD moveFlags = MOVEFILE_REPLACE_EXISTING | (durable ? MOVEFILE_WRITE_THROUGH : 0);
         // A transient reader can keep Windows from replacing an existing state file.
         for (unsigned attempt = 0; ; ++attempt)
         {
-            if (MoveFileExW(staged.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            if (MoveFileExW(staged.c_str(), destination.c_str(), moveFlags))
             {
                 e = ERROR_SUCCESS;
                 break;
@@ -266,7 +267,9 @@ Ledger ReadLedger(const Text &root, const std::function<bool()> &cancel)
 void Record(const Text &root, const Entry &e)
 {
     EnsureStateDir(root);
-    WriteTextFile(EntryFile(root,e.path), e.path + L"\n" + e.state + L"\n" + std::to_wstring(e.missing) + L"\n" + e.error);
+    // Firewall rules are the authoritative store; .entry files only cache status
+    // and missing grace timestamps, so atomic replace without per-file fsync suffices.
+    WriteTextFile(EntryFile(root,e.path), e.path + L"\n" + e.state + L"\n" + std::to_wstring(e.missing) + L"\n" + e.error, false);
 }
 void Forget(const Text &root, const Text &path)
 {
