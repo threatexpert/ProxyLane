@@ -266,6 +266,12 @@ void CPRCTcpPeer::ClearBuffer()
 void CPRCTcpPeer::OnReceive(int nErrorCode)
 {
 	if (m_pNotify->HandleSniffReceive(this, nErrorCode)) return;
+	// Calling recv(MSG_PEEK) during SNI sniffing re-arms Winsock FD_READ and
+	// can leave a stale FD_READ queued on the helper window after sniffing
+	// finishes. Do not consume client bytes (or fail TransferSend with
+	// WSAENOTSOCK) before the upstream peer finishes connecting; OnConnect()
+	// re-enables and triggers FD_READ once m_bForwardingReady is TRUE.
+	if (!m_pProxyLayer && (!m_pPartner || !m_pPartner->m_bForwardingReady)) return;
 	if (m_pNotify->m_pMitm) { m_pNotify->m_pMitm->OnRead(this, nErrorCode); return; }
 	const int MAX_EVENT_READ_BYTES = MAXTCPBUFSIZE * 16;
 	if(nErrorCode != 0)

@@ -10,7 +10,7 @@
 
 namespace HookedChildWatch
 {
-	const DWORD BurstScanIntervalMs = 250;
+	const DWORD BurstScanIntervalMs = 500;
 	const DWORD BurstDurationMs = 15000;
 	const DWORD MinimumRetryIntervalMs = 50;
 	const ULONGLONG StartupMarginTicks = 20000000ULL; // 2s in 100ns FILETIME ticks
@@ -102,6 +102,41 @@ namespace HookedChildWatch
 		}
 	};
 
+	inline DWORD RunningStabilityDelayMs(DWORD observedRunningForMs)
+	{
+		return observedRunningForMs >= StoreLaunchHistory::MinimumProcessAgeMs
+			? 0
+			: StoreLaunchHistory::MinimumProcessAgeMs - observedRunningForMs;
+	}
+
+	inline bool IsSuspendedNewProcess(const ProxyProcessIdentity::Process& proc)
+	{
+		return proc.hasThreadInfo && (proc.threadCount == 0 || proc.allThreadsSuspended);
+	}
+
+	// Only prompt UAC for targets that actually require elevation (elevated,
+	// UIAccess, integrity above Medium, or token query blocked by MIC/ACL).
+	// Low-integrity, AppContainer, and restricted sandbox children must not
+	// trigger UAC prompts.
+	inline bool ShouldPromptUacForAccessDenied(
+		bool tokenOpened,
+		DWORD tokenOpenError,
+		bool elevated,
+		bool uiAccess,
+		bool isAppContainer,
+		DWORD integrityRid)
+	{
+		if (!tokenOpened)
+			return tokenOpenError == ERROR_ACCESS_DENIED;
+		if (elevated || uiAccess)
+			return true;
+		if (integrityRid > SECURITY_MANDATORY_MEDIUM_RID)
+			return true;
+		if (isAppContainer)
+			return false;
+		return false;
+	}
+
 	// Find unattempted live child processes in the current session whose parent
 	// is a live hooked process (including service-spawned reparented children).
 	inline std::vector<Candidate> FindReparentedChildren(
@@ -141,6 +176,8 @@ namespace HookedChildWatch
 			if (liveHooked.count(proc.pid) != 0)
 				continue;
 			if (attempted.count(std::make_pair(proc.pid, proc.creationTime)) != 0)
+				continue;
+			if (IsSuspendedNewProcess(proc))
 				continue;
 
 			const auto parent = liveHooked.find(proc.parentPid);

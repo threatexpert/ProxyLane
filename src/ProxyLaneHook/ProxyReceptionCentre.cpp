@@ -799,7 +799,15 @@ BOOL CProxyReceptionCentre::RegisterReleasedChild(LPHookNewProcessInfo child)
 	EnterCriticalSection(&m_ReleasedChildrenLock);
 	m_ReleasedChildren[child->dwProcessId] = child->processCreateTime;
 	LeaveCriticalSection(&m_ReleasedChildrenLock);
+	MarkParentManagedChild(child->dwProcessId, child->processCreateTime);
 	return TRUE;
+}
+
+void CProxyReceptionCentre::MarkParentManagedChild(DWORD processId, ULONGLONG processCreateTime)
+{
+	if (!m_processRegistry || !processId || !processCreateTime)
+		return;
+	m_processRegistry->MarkParentManagedChild(processId, processCreateTime);
 }
 
 BOOL CProxyReceptionCentre::GetProcessIdentity(

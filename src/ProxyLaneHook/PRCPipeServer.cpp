@@ -634,6 +634,8 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
                 const bool recordOnly = hdr.flag == 1;
                 const bool queryOnly = hdr.flag == 2;
                 HookNewProcessInfo& hnpi = notice.child;
+                if (!queryOnly && hnpi.dwProcessId && hnpi.processCreateTime)
+                    m_pPRC->MarkParentManagedChild(hnpi.dwProcessId, hnpi.processCreateTime);
                 hnpi.szAppPath[_countof(hnpi.szAppPath)-1] = L'\0';
                 hnpi.szCommandLine[_countof(hnpi.szCommandLine)-1] = L'\0';
                 notice.parent.szAppPath[_countof(notice.parent.szAppPath)-1] = L'\0';
@@ -674,6 +676,8 @@ DWORD WINAPI CPRCPipeServer::_InstanceThread(HANDLE hPipe, HANDLE hThread)
 				if(! ReadPipe(hPipe, &hnpi, hdr.dataSize))
 					goto SEC_ERROR;
 
+				if (hnpi.dwProcessId && hnpi.processCreateTime)
+					m_pPRC->MarkParentManagedChild(hnpi.dwProcessId, hnpi.processCreateTime);
 				m_pPRC->m_pGlobalProxy->GetLogInstance()->OnChildInjectionResult(
 					&hnpi,
 					hdr.flag != 0);

@@ -61,6 +61,7 @@ public:
 	BOOL RegisterProcessIdentity(LPHookProcessIdentityInfo identity);
 	BOOL UpdateProcessHookResult(LPHookWSockResult result);
 	BOOL RegisterReleasedChild(LPHookNewProcessInfo child);
+	void MarkParentManagedChild(DWORD processId, ULONGLONG processCreateTime);
 	BOOL GetProcessIdentity(DWORD processId, LPWSTR appPath, DWORD appPathCount, ULONGLONG processCreateTime = 0);
 	BOOL GetProcessHookState(
 		DWORD processId,

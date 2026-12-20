@@ -64,12 +64,14 @@ public:
 	{
 		Records snapshot;
 		LateAttached lateSnapshot;
+		ChildOwnershipMap childSnapshot;
 		{
 			ScopedLock lock(m_lock);
 			snapshot = m_processes;
 			lateSnapshot = m_lateAttached;
+			childSnapshot = m_childOwnership;
 		}
-		if (snapshot.empty() && lateSnapshot.empty()) return;
+		if (snapshot.empty() && lateSnapshot.empty() && childSnapshot.empty()) return;
 		ProxyProcessIdentity::Snapshot processes;
 		if (!ProxyProcessIdentity::QuerySnapshot(processes)) return;
 		for (Records::const_iterator it = snapshot.begin(); it != snapshot.end(); ++it)
@@ -92,6 +94,18 @@ public:
 			LateAttached::iterator current = m_lateAttached.find(it->first);
 			if (current != m_lateAttached.end() && current->second == it->second)
 				m_lateAttached.erase(current);
+		}
+		for (ChildOwnershipMap::const_iterator it = childSnapshot.begin(); it != childSnapshot.end(); ++it)
+		{
+			HookProcessIdentityInfo id = {};
+			id.dwProcessId = it->first;
+			id.processCreateTime = it->second.creationTime;
+			if (!processes.HasExited(id)) continue;
+			ScopedLock lock(m_lock);
+			ChildOwnershipMap::iterator current = m_childOwnership.find(it->first);
+			if (current != m_childOwnership.end() &&
+				current->second.creationTime == it->second.creationTime)
+				m_childOwnership.erase(current);
 		}
 	}
 
@@ -130,9 +144,44 @@ public:
 		return rec != m_processes.end() && rec->second.processCreateTime == it->second;
 	}
 
+	void MarkParentManagedChild(DWORD pid, ULONGLONG creationTime) override
+	{
+		if (!pid || !creationTime) return;
+		ScopedLock lock(m_lock);
+		ChildOwnership& entry = m_childOwnership[pid];
+		if (entry.creationTime > creationTime) return;
+		entry.creationTime = creationTime;
+		entry.state = PROCESS_CHILD_STATE_PARENT_MANAGED;
+	}
+
+	BOOL TryClaimAutoAttachChild(DWORD pid, ULONGLONG creationTime) override
+	{
+		if (!pid || !creationTime) return FALSE;
+		ScopedLock lock(m_lock);
+		Records::const_iterator existingProc = m_processes.find(pid);
+		if (existingProc != m_processes.end() &&
+			existingProc->second.processCreateTime >= creationTime)
+			return FALSE;
+		ChildOwnershipMap::const_iterator existingOwner = m_childOwnership.find(pid);
+		if (existingOwner != m_childOwnership.end() &&
+			existingOwner->second.creationTime >= creationTime &&
+			existingOwner->second.state != PROCESS_CHILD_STATE_NONE)
+			return FALSE;
+		ChildOwnership& entry = m_childOwnership[pid];
+		entry.creationTime = creationTime;
+		entry.state = PROCESS_CHILD_STATE_AUTO_CLAIMED;
+		return TRUE;
+	}
+
 private:
+	struct ChildOwnership
+	{
+		ULONGLONG creationTime;
+		DWORD state;
+	};
 	typedef std::map<DWORD, HookProcessIdentityInfo> Records;
 	typedef std::map<DWORD, ULONGLONG> LateAttached;
+	typedef std::map<DWORD, ChildOwnership> ChildOwnershipMap;
 	class ScopedLock
 	{
 	public:
@@ -146,4 +195,5 @@ private:
 	CRITICAL_SECTION m_lock;
 	Records m_processes;
 	LateAttached m_lateAttached;
+	ChildOwnershipMap m_childOwnership;
 };

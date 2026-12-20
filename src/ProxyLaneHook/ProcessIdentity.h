@@ -19,6 +19,10 @@ typedef struct _HookProcessIdentityInfo
 #define PROCESS_HOOK_STATE_SUCCEEDED 1
 #define PROCESS_HOOK_STATE_FAILED 2
 
+#define PROCESS_CHILD_STATE_NONE 0
+#define PROCESS_CHILD_STATE_PARENT_MANAGED 1
+#define PROCESS_CHILD_STATE_AUTO_CLAIMED 2
+
 namespace ProxyProcessIdentity
 {
 	// Fixed prefix of SystemProcessInformation, also used by the process list
@@ -27,7 +31,8 @@ namespace ProxyProcessIdentity
 	struct SystemProcessPrefix
 	{
 		ULONG nextEntryOffset;
-		BYTE reserved[28];
+		ULONG numberOfThreads;
+		BYTE reserved[24];
 		LARGE_INTEGER createTime;
 		BYTE times[16];
 		USHORT imageLength, imageMaximumLength;
@@ -38,15 +43,40 @@ namespace ProxyProcessIdentity
 		ULONG handleCount;
 		ULONG sessionId;
 	};
+	struct SystemThreadInfo
+	{
+		LARGE_INTEGER kernelTime;
+		LARGE_INTEGER userTime;
+		LARGE_INTEGER createTime;
+		ULONG waitTime;
+		PVOID startAddress;
+		HANDLE uniqueProcess;
+		HANDLE uniqueThread;
+		LONG priority;
+		LONG basePriority;
+		ULONG contextSwitches;
+		ULONG threadState;
+		ULONG waitReason;
+	};
 	static_assert(FIELD_OFFSET(SystemProcessPrefix, createTime) == 32, "Creation time offset");
 #ifdef _WIN64
 	static_assert(FIELD_OFFSET(SystemProcessPrefix, processId) == 80, "64-bit PID offset");
 	static_assert(FIELD_OFFSET(SystemProcessPrefix, parentProcessId) == 88, "64-bit parent PID offset");
 	static_assert(FIELD_OFFSET(SystemProcessPrefix, sessionId) == 100, "64-bit session offset");
+	static_assert(sizeof(SystemThreadInfo) == 80, "64-bit SYSTEM_THREAD_INFORMATION size");
+	static_assert(FIELD_OFFSET(SystemThreadInfo, contextSwitches) == 64, "64-bit contextSwitches offset");
+	static_assert(FIELD_OFFSET(SystemThreadInfo, threadState) == 68, "64-bit threadState offset");
+	static_assert(FIELD_OFFSET(SystemThreadInfo, waitReason) == 72, "64-bit waitReason offset");
+	const size_t SystemProcessThreadsOffset = 256;
 #else
 	static_assert(FIELD_OFFSET(SystemProcessPrefix, processId) == 68, "32-bit PID offset");
 	static_assert(FIELD_OFFSET(SystemProcessPrefix, parentProcessId) == 72, "32-bit parent PID offset");
 	static_assert(FIELD_OFFSET(SystemProcessPrefix, sessionId) == 80, "32-bit session offset");
+	static_assert(sizeof(SystemThreadInfo) == 64, "32-bit SYSTEM_THREAD_INFORMATION size");
+	static_assert(FIELD_OFFSET(SystemThreadInfo, contextSwitches) == 48, "32-bit contextSwitches offset");
+	static_assert(FIELD_OFFSET(SystemThreadInfo, threadState) == 52, "32-bit threadState offset");
+	static_assert(FIELD_OFFSET(SystemThreadInfo, waitReason) == 56, "32-bit waitReason offset");
+	const size_t SystemProcessThreadsOffset = 184;
 #endif
 
 	struct Process
@@ -55,6 +85,9 @@ namespace ProxyProcessIdentity
 		ULONGLONG creationTime;
 		std::wstring name;
 		DWORD sessionId;
+		DWORD threadCount;
+		bool hasThreadInfo;
+		bool allThreadsSuspended;
 	};
 
 	struct Snapshot
@@ -94,7 +127,7 @@ namespace ProxyProcessIdentity
 			// A present PID with an unavailable time remains unknown, not gone.
 			const ULONGLONG time = entry.createTime.QuadPart > 0 ? entry.createTime.QuadPart : 0;
 			if (!times.insert(std::make_pair(static_cast<DWORD>(pid), time)).second) return FALSE;
-			Process process = { static_cast<DWORD>(pid), static_cast<DWORD>(parentPid), time, L"", entry.sessionId };
+			Process process = { static_cast<DWORD>(pid), static_cast<DWORD>(parentPid), time, L"", entry.sessionId, entry.numberOfThreads, false, false };
 			if (entry.imageLength % sizeof(WCHAR) || entry.imageLength > entry.imageMaximumLength)
 				return FALSE;
 			if (entry.imageLength)
@@ -107,6 +140,44 @@ namespace ProxyProcessIdentity
 					return FALSE;
 				process.name.resize(entry.imageLength / sizeof(WCHAR));
 				CopyMemory(&process.name[0], entry.imageBuffer, entry.imageLength);
+			}
+			const size_t entrySpan = entry.nextEntryOffset ? entry.nextEntryOffset : (length - offset);
+			if (entrySpan <= length - offset && entrySpan >= SystemProcessThreadsOffset)
+			{
+				if (entry.numberOfThreads == 0)
+				{
+					process.hasThreadInfo = true;
+					process.allThreadsSuspended = true;
+				}
+				else if ((entrySpan - SystemProcessThreadsOffset) / sizeof(SystemThreadInfo) >= entry.numberOfThreads)
+				{
+					bool allSuspended = true;
+					for (ULONG ti = 0; ti < entry.numberOfThreads; ++ti)
+					{
+						SystemThreadInfo thread;
+						CopyMemory(&thread,
+							buffer + offset + SystemProcessThreadsOffset + ti * sizeof(SystemThreadInfo),
+							sizeof(thread));
+						// Treat a thread as not yet running / suspended when:
+						// - threadState == 0 (Initialized: still inside NtCreateUserProcess)
+						// - threadState == 4 (Terminated)
+						// - threadState == 5 (Waiting) with Suspended (5) or WrSuspended (12)
+						// - contextSwitches == 0 while not Running (2) (never scheduled yet)
+						const bool suspended =
+							thread.threadState == 0 ||
+							thread.threadState == 4 ||
+							(thread.threadState == 5 &&
+								(thread.waitReason == 5 || thread.waitReason == 12)) ||
+							(thread.contextSwitches == 0 && thread.threadState != 2);
+						if (!suspended)
+						{
+							allSuspended = false;
+							break;
+						}
+					}
+					process.hasThreadInfo = true;
+					process.allThreadsSuspended = allSuspended;
+				}
 			}
 			processes.push_back(process);
 			if (!entry.nextEntryOffset) break;
@@ -171,6 +242,9 @@ public:
 	virtual DWORD SnapshotHooked(HookProcessIdentityInfo* identities, DWORD capacity) = 0;
 	virtual void MarkLateAttached(DWORD pid, ULONGLONG creationTime) = 0;
 	virtual BOOL IsLateAttached(DWORD pid, ULONGLONG creationTime) = 0;
+	// Shared child lifecycle mutex between CreateProcessInternalW and HookedChildWatch.
+	virtual void MarkParentManagedChild(DWORD pid, ULONGLONG creationTime) = 0;
+	virtual BOOL TryClaimAutoAttachChild(DWORD pid, ULONGLONG creationTime) = 0;
 protected:
 	virtual ~IProxyProcessRegistry() {}
 };

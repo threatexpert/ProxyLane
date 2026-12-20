@@ -471,15 +471,11 @@ int GetProcessList(list<_myPROCESSINFO> &ls, LPCTSTR unknownProcess = NULL)
 	return count;
 }
 
-void CPage3::OnHookWsock(LPHookWSockResult res)
+void CPage3::OnHookWsock(LPHookWSockResult)
 {
-	// The pipe server updates the shared registry before notifying observers.
-	if (res && res->err == 0)
-	{
-		HWND pageWnd = GetSafeHwnd();
-		if (pageWnd)
-			::PostMessage(pageWnd, WM_HOOKED_CHILD_BURST, 0, 0);
-	}
+	// Do not trigger child-watch bursts here: bursts are triggered only on
+	// Shell UIAccess executable passthroughs, with steady-state fallback
+	// handled by TIMER_PROCESS_REGISTRY.
 }
 
 BOOL CPage3::GetRunningHookedProcesses(std::vector<_myPROCESSINFO>& processes)
@@ -4075,6 +4071,72 @@ static bool QueryChildImageIfAlive(DWORD pid, ULONGLONG expectedCreationTime, st
 	return alive;
 }
 
+static bool ChildNeedsElevationForAttach(DWORD pid, ULONGLONG expectedCreationTime, bool& stillAlive)
+{
+	stillAlive = false;
+	const DWORD access = SYNCHRONIZE |
+		(IsVistaOrLater() ? 0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */ : PROCESS_QUERY_INFORMATION);
+	HANDLE process = OpenProcess(access, FALSE, pid);
+	if (!process)
+	{
+		stillAlive = (GetLastError() == ERROR_ACCESS_DENIED);
+		return false;
+	}
+	FILETIME created, exited, kernel, user;
+	const bool matches = GetProcessTimes(process, &created, &exited, &kernel, &user) &&
+		(((ULONGLONG)created.dwHighDateTime << 32) | created.dwLowDateTime) == expectedCreationTime;
+	stillAlive = matches && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+	if (!stillAlive)
+	{
+		CloseHandle(process);
+		return false;
+	}
+
+	HANDLE token = NULL;
+	if (!OpenProcessToken(process, TOKEN_QUERY, &token))
+	{
+		const DWORD err = GetLastError();
+		CloseHandle(process);
+		return HookedChildWatch::ShouldPromptUacForAccessDenied(false, err, false, false, false, 0);
+	}
+	CloseHandle(process);
+
+	bool elevated = false;
+	bool uiAccess = false;
+	bool isAppContainer = false;
+	DWORD integrityRid = 0;
+
+	TOKEN_ELEVATION elevationInfo = {};
+	DWORD returned = 0;
+	if (GetTokenInformation(token, TokenElevation, &elevationInfo, sizeof(elevationInfo), &returned))
+		elevated = elevationInfo.TokenIsElevated != 0;
+
+	DWORD uiAccessValue = 0;
+	if (GetTokenInformation(token, TokenUIAccess, &uiAccessValue, sizeof(uiAccessValue), &returned))
+		uiAccess = uiAccessValue != 0;
+
+	DWORD appContainerValue = 0;
+	if (GetTokenInformation(token, static_cast<TOKEN_INFORMATION_CLASS>(29) /* TokenIsAppContainer */,
+		&appContainerValue, sizeof(appContainerValue), &returned))
+		isAppContainer = appContainerValue != 0;
+
+	BYTE integrityBuffer[256] = {};
+	if (GetTokenInformation(token, TokenIntegrityLevel, integrityBuffer, sizeof(integrityBuffer), &returned))
+	{
+		const TOKEN_MANDATORY_LABEL* label = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(integrityBuffer);
+		if (label->Label.Sid)
+		{
+			const PUCHAR subCount = GetSidSubAuthorityCount(label->Label.Sid);
+			if (subCount && *subCount > 0)
+				integrityRid = *GetSidSubAuthority(label->Label.Sid, static_cast<DWORD>(*subCount - 1));
+		}
+	}
+
+	CloseHandle(token);
+	return HookedChildWatch::ShouldPromptUacForAccessDenied(
+		true, ERROR_SUCCESS, elevated, uiAccess, isAppContainer, integrityRid);
+}
+
 void CPage3::ScheduleHookedChildWatch(DWORD intervalMs)
 {
 	if (!GetSafeHwnd())
@@ -4207,10 +4269,6 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 		m_hookedChildWatchStartTime,
 		m_hookedChildAttempted);
 
-	FILETIME nowFt = {};
-	GetSystemTimeAsFileTime(&nowFt);
-	const ULONGLONG nowTicks = (static_cast<ULONGLONG>(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime;
-
 	std::vector<HookedChildWatch::Candidate> ready;
 	DWORD minPendingDelayMs = 0;
 	for (size_t i = 0; i < candidates.size(); ++i)
@@ -4220,8 +4278,10 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 		auto obs = m_hookedChildObserved.find(key);
 		if (obs == m_hookedChildObserved.end())
 			obs = m_hookedChildObserved.insert(std::make_pair(key, nowTick)).first;
-		const DWORD delayMs = StoreLaunchHistory::HookDelayMs(
-			c.creationTime, nowTicks, nowTick - obs->second);
+		// Measure stability only from when the process was first seen running
+		// (not suspended), so a slow CREATE_SUSPENDED child cannot trigger an
+		// immediate attach the moment its main thread resumes.
+		const DWORD delayMs = HookedChildWatch::RunningStabilityDelayMs(nowTick - obs->second);
 		if (delayMs > 0)
 		{
 			if (!minPendingDelayMs || delayMs < minPendingDelayMs)
@@ -4260,8 +4320,10 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 		if (!m_hookedChildAttempted.insert(key).second)
 			continue;
 
-		HookProcessIdentityInfo existing = {};
-		if (m_processRegistry->Get(target.pid, target.creationTime, &existing))
+		// Atomically claim ownership in the shared registry so children already
+		// reported/handled by CreateProcessInternalW (injecting, succeeded,
+		// filter-excluded, or failed) are never touched concurrently or retried.
+		if (!m_processRegistry->TryClaimAutoAttachChild(target.pid, target.creationTime))
 			continue;
 
 		std::wstring imagePath;
@@ -4295,7 +4357,18 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 		}
 		else if (canElevate && error == ERROR_ACCESS_DENIED)
 		{
-			if (m_elevatedChildDeclined.IsDeclined(imagePath, target.name))
+			bool targetAlive = false;
+			if (!ChildNeedsElevationForAttach(target.pid, target.creationTime, targetAlive))
+			{
+				if (targetAlive && g_MainTab)
+				{
+					CString line;
+					line.Format(L"[Child] %s (%lu) \x00b7 skipped UAC auto-attach (non-elevated/sandboxed process denied access)\r\n",
+						target.name.c_str(), target.pid);
+					g_MainTab->AddLogText(0, line);
+				}
+			}
+			else if (m_elevatedChildDeclined.IsDeclined(imagePath, target.name))
 			{
 				if (g_MainTab)
 				{

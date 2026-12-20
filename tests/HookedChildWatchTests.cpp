@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <iostream>
 #include "../src/ProxyLane/HookedChildWatch.h"
+#include "../src/ProxyLaneHook/ProcessRegistry.h"
 
 namespace
 {
@@ -15,9 +16,15 @@ namespace
 		DWORD parentPid,
 		ULONGLONG creationTime,
 		LPCWSTR name,
-		DWORD sessionId = 1)
+		DWORD sessionId = 1,
+		DWORD threadCount = 1,
+		bool hasThreadInfo = true,
+		bool allThreadsSuspended = false)
 	{
-		ProxyProcessIdentity::Process p = { pid, parentPid, creationTime, name ? name : L"", sessionId };
+		ProxyProcessIdentity::Process p = {
+			pid, parentPid, creationTime, name ? name : L"", sessionId,
+			threadCount, hasThreadInfo, allThreadsSuspended
+		};
 		return p;
 	}
 
@@ -73,6 +80,8 @@ int HookedChildWatchTestsMain()
 	AddToSnapshot(snap, MakeProcess(1008, 1000, 3500, L"older-than-parent.exe", 1));      // parent PID reuse -> skip
 	AddToSnapshot(snap, MakeProcess(2000, 100, 7000, L"reused-parent.exe", 1));           // PID 2000 reused with new time
 	AddToSnapshot(snap, MakeProcess(2001, 2000, 7500, L"child-of-reused.exe", 1));        // hooked parent was old lifetime
+	AddToSnapshot(snap, MakeProcess(1009, 1000, 6500, L"codex.exe", 1, 1, true, true));   // CREATE_SUSPENDED child -> skip
+	AddToSnapshot(snap, MakeProcess(1010, 1000, 6600, L"starting.exe", 1, 0, true, true));// 0-thread child -> skip
 
 	std::vector<HookProcessIdentityInfo> hooked;
 	hooked.push_back(MakeHooked(1000, 4000));
@@ -129,10 +138,115 @@ int HookedChildWatchTestsMain()
 		return Fail("pending delay should schedule one-shot wakeup even after burst ends");
 	if (NextIntervalMs(1000, 5000, 120) != 120)
 		return Fail("pending delay shorter than burst should shorten next interval");
-	if (NextIntervalMs(1000, 5000, 400) != BurstScanIntervalMs)
+	if (NextIntervalMs(1000, 5000, 700) != BurstScanIntervalMs)
 		return Fail("burst interval should cap longer pending delay");
 	if (NextIntervalMs(1000, 0, 10) != MinimumRetryIntervalMs)
 		return Fail("very small pending delay should clamp to MinimumRetryIntervalMs");
+
+	// 6. Running-state stability gate
+	if (RunningStabilityDelayMs(0) != StoreLaunchHistory::MinimumProcessAgeMs ||
+		RunningStabilityDelayMs(300) != 200 ||
+		RunningStabilityDelayMs(StoreLaunchHistory::MinimumProcessAgeMs) != 0 ||
+		RunningStabilityDelayMs(900) != 0)
+		return Fail("RunningStabilityDelayMs calculation mismatch");
+
+	// 7. ReadSnapshot thread suspension/init parsing (Initialized, Terminated, Waiting/Suspended, WrSuspended, 0 threads, unscheduled, running)
+	{
+		using namespace ProxyProcessIdentity;
+		const size_t slot1 = SystemProcessThreadsOffset + sizeof(SystemThreadInfo);
+		const size_t slot2 = SystemProcessThreadsOffset + sizeof(SystemThreadInfo);
+		const size_t slot3 = SystemProcessThreadsOffset;
+		const size_t slot4 = SystemProcessThreadsOffset + 2 * sizeof(SystemThreadInfo);
+		const size_t slot5 = SystemProcessThreadsOffset + sizeof(SystemThreadInfo);
+		const size_t slot6 = SystemProcessThreadsOffset + sizeof(SystemThreadInfo);
+		const size_t slot7 = SystemProcessThreadsOffset + sizeof(SystemThreadInfo);
+		const size_t slot8 = SystemProcessThreadsOffset + sizeof(SystemThreadInfo);
+		std::vector<BYTE> raw(slot1 + slot2 + slot3 + slot4 + slot5 + slot6 + slot7 + slot8, 0);
+
+		auto initEntry = [&](size_t off, size_t nextOff, DWORD pid, ULONGLONG ct, ULONG nThreads) {
+			SystemProcessPrefix hdr = {};
+			hdr.nextEntryOffset = static_cast<ULONG>(nextOff);
+			hdr.numberOfThreads = nThreads;
+			hdr.createTime.QuadPart = static_cast<LONGLONG>(ct);
+			hdr.processId = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(pid));
+			hdr.sessionId = 1;
+			CopyMemory(&raw[off], &hdr, sizeof(hdr));
+		};
+		auto setThread = [&](size_t entryOff, size_t idx, ULONG state, ULONG reason, ULONG ctxSwitches) {
+			SystemThreadInfo ti = {};
+			ti.contextSwitches = ctxSwitches;
+			ti.threadState = state;
+			ti.waitReason = reason;
+			CopyMemory(&raw[entryOff + SystemProcessThreadsOffset + idx * sizeof(SystemThreadInfo)], &ti, sizeof(ti));
+		};
+
+		size_t off = 0;
+		initEntry(off, slot1, 3001, 1000, 1); setThread(off, 0, 5, 5, 3); // Waiting/Suspended
+		off += slot1;
+		initEntry(off, slot2, 3002, 1001, 1); setThread(off, 0, 5, 12, 3); // Waiting/WrSuspended
+		off += slot2;
+		initEntry(off, slot3, 3003, 1002, 0); // 0 threads
+		off += slot3;
+		initEntry(off, slot4, 3004, 1003, 2); setThread(off, 0, 5, 5, 3); setThread(off, 1, 2, 0, 1); // 1 suspended + 1 running
+		off += slot4;
+		initEntry(off, slot5, 3005, 1004, 1); setThread(off, 0, 0, 0, 0); // Initialized (inside NtCreateUserProcess)
+		off += slot5;
+		initEntry(off, slot6, 3006, 1005, 1); setThread(off, 0, 4, 0, 10); // Terminated
+		off += slot6;
+		initEntry(off, slot7, 3007, 1006, 1); setThread(off, 0, 5, 6, 0); // Never scheduled yet (ctx=0)
+		off += slot7;
+		initEntry(off, 0, 3008, 1007, 1); setThread(off, 0, 5, 6, 12); // Scheduled waiting on UserRequest (active)
+
+		Snapshot parsed;
+		if (!ReadSnapshot(&raw[0], raw.size(), parsed) || parsed.processes.size() != 8)
+			return Fail("ReadSnapshot failed on thread-bearing buffer");
+		if (!IsSuspendedNewProcess(parsed.processes[0]) ||
+			!IsSuspendedNewProcess(parsed.processes[1]) ||
+			!IsSuspendedNewProcess(parsed.processes[2]) ||
+			IsSuspendedNewProcess(parsed.processes[3]) ||
+			!IsSuspendedNewProcess(parsed.processes[4]) ||
+			!IsSuspendedNewProcess(parsed.processes[5]) ||
+			!IsSuspendedNewProcess(parsed.processes[6]) ||
+			IsSuspendedNewProcess(parsed.processes[7]))
+			return Fail("thread suspension classification mismatch");
+	}
+
+	// 8. Shared child lifecycle mutex in CProcessRegistry
+	{
+		CProcessRegistry registry;
+		registry.MarkParentManagedChild(5001, 10000ULL);
+		if (registry.TryClaimAutoAttachChild(5001, 10000ULL))
+			return Fail("parent-managed child must not be claimed by auto-attach");
+		if (!registry.TryClaimAutoAttachChild(5002, 10000ULL))
+			return Fail("unclaimed service child should be claimable once");
+		if (registry.TryClaimAutoAttachChild(5002, 10000ULL))
+			return Fail("already auto-claimed child must not be claimed twice");
+		if (!registry.TryClaimAutoAttachChild(5001, 20000ULL))
+			return Fail("reused PID with newer creationTime should be claimable");
+		HookProcessIdentityInfo existing = {};
+		existing.dwProcessId = 5003;
+		existing.processCreateTime = 30000ULL;
+		wcscpy_s(existing.szAppPath, L"C:\\App\\child.exe");
+		registry.Register(&existing);
+		if (registry.TryClaimAutoAttachChild(5003, 30000ULL))
+			return Fail("already registered process must not be claimed by auto-attach");
+	}
+
+	// 9. UAC pre-check token filter (skip low-integrity/AppContainer/restricted sandbox)
+	if (!ShouldPromptUacForAccessDenied(false, ERROR_ACCESS_DENIED, false, false, false, 0))
+		return Fail("MIC/ACL-blocked token query should allow UAC prompt");
+	if (ShouldPromptUacForAccessDenied(false, ERROR_INVALID_PARAMETER, false, false, false, 0))
+		return Fail("non-access-denied token open failure should not prompt UAC");
+	if (!ShouldPromptUacForAccessDenied(true, ERROR_SUCCESS, true, false, false, SECURITY_MANDATORY_HIGH_RID))
+		return Fail("elevated target should prompt UAC");
+	if (!ShouldPromptUacForAccessDenied(true, ERROR_SUCCESS, false, true, false, SECURITY_MANDATORY_MEDIUM_RID + 0x10))
+		return Fail("UIAccess target should prompt UAC");
+	if (ShouldPromptUacForAccessDenied(true, ERROR_SUCCESS, false, false, true, SECURITY_MANDATORY_LOW_RID))
+		return Fail("AppContainer low-integrity sandbox child must not prompt UAC");
+	if (ShouldPromptUacForAccessDenied(true, ERROR_SUCCESS, false, false, false, SECURITY_MANDATORY_UNTRUSTED_RID))
+		return Fail("untrusted sandbox child must not prompt UAC");
+	if (ShouldPromptUacForAccessDenied(true, ERROR_SUCCESS, false, false, false, SECURITY_MANDATORY_MEDIUM_RID))
+		return Fail("medium non-elevated non-UIAccess child must not prompt UAC");
 
 	std::cout << "Hooked child watch tests passed" << std::endl;
 	return 0;
