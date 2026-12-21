@@ -106,6 +106,23 @@ static bool CheckAttachReply()
 			return false;
 		// Otherwise profile stop destroys the reply while a read is pending.
 	}
+	{
+		// A stalled helper that keeps the pipe open must time out and wake its waiter.
+		TestPipe pipe;
+		if (!pipe.Connected()) return false;
+		AttachReply reply;
+		reply.Take(pipe.client, pipe.event, 80);
+		pipe.client = INVALID_HANDLE_VALUE;
+		pipe.event = nullptr;
+		HANDLE notification = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		if (!notification) return false;
+		const bool ok = reply.Poll() == AttachReply::Pending &&
+			reply.Watch(SignalReply, notification) &&
+			WaitForSingleObject(notification, 1000) == WAIT_OBJECT_0 &&
+			reply.Poll() == AttachReply::Lost;
+		CloseHandle(notification);
+		if (!ok) return false;
+	}
 	return true;
 }
 

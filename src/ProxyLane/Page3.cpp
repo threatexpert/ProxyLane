@@ -4380,6 +4380,10 @@ void CPage3::CheckHookedChildren(const ProxyProcessIdentity::Snapshot* existingS
 			}
 			else
 			{
+				// Pre-mark late-attached before submitting so the target's very first
+				// TCP connections get SNI sniffing even if they arrive before the async reply.
+				if (m_processRegistry)
+					m_processRegistry->MarkLateAttached(target.pid, target.creationTime);
 				m_helperRequests.emplace_back();
 				HelperRequest& request = m_helperRequests.back();
 				if (AdminHelper::TryAttachUiAccess(target.pid, target.creationTime, pipeName, request.reply))
@@ -4453,7 +4457,7 @@ void CPage3::CollectHelperReplies(const char* pipeName, std::vector<DeniedChildT
 		CString line;
 		if (state == AdminHelperIo::AttachReply::Lost)
 		{
-			line.Format(L"[Child] %s (%lu) helper disconnected before confirmation, skipping duplicate request.\r\n",
+			line.Format(L"[Child] %s (%lu) helper disconnected or timed out before confirmation, skipping duplicate request.\r\n",
 				target.name.c_str(), target.pid);
 		}
 		else if (result.win32Error == ERROR_SUCCESS)

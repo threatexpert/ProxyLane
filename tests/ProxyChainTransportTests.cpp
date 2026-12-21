@@ -466,6 +466,11 @@ static void TestSniffing(WORD echoPort)
 	char replay[3];
 	Check(input.Replay(replay, 1, 0) == 1 && input.Replay(replay + 1, 2, 0) == 2 &&
 		!memcmp(prefix, replay, 3) && !input.Pending(), "replay prefix once");
+	// Verify buffered EOF is cleared after being consumed (while MSG_PEEK preserves it).
+	Check(shutdown(s, SD_SEND) == 0, "half-close echo for EOF check");
+	Check(input.Read(s, false, host) == TlsSniSniffer::ClientPrefix::Finished && input.Pending(), "record buffered EOF");
+	Check(input.Replay(replay, 1, MSG_PEEK) == 0 && input.Pending(), "peek must preserve buffered EOF");
+	Check(input.Replay(replay, 1, 0) == 0 && !input.Pending(), "consuming EOF must clear Pending()");
 	closesocket(s);
 	struct SniffSettings : Settings
 	{

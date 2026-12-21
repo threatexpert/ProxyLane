@@ -333,7 +333,12 @@ namespace TlsSniSniffer
 		int Replay(void* buffer, int size, int flags)
 		{
 			const size_t left = bytes.size() - offset;
-			if (!left || size <= 0) return 0;
+			if (!left)
+			{
+				if (eof && !(flags & MSG_PEEK)) eof = false;
+				return 0;
+			}
+			if (size <= 0) return 0;
 			const size_t n = left < static_cast<size_t>(size) ? left : static_cast<size_t>(size);
 			memcpy(buffer, bytes.data() + offset, n);
 			if (!(flags & MSG_PEEK))

@@ -59,6 +59,8 @@ namespace AdminHelperIo
 		HANDLE pipe = INVALID_HANDLE_VALUE;
 		OVERLAPPED ov = {};
 		DWORD received = 0;
+		DWORD started = 0;
+		DWORD timeoutMs = DefaultTimeoutMs;
 		bool reading = false;
 		HANDLE watch = nullptr;
 		void Unwatch()
@@ -66,7 +68,18 @@ namespace AdminHelperIo
 			if (watch) UnregisterWaitEx(watch, INVALID_HANDLE_VALUE);
 			watch = nullptr;
 		}
+		bool Expired(DWORD now) const
+		{
+			return timeoutMs != INFINITE && now - started >= timeoutMs;
+		}
+		DWORD RemainingTimeout(DWORD now) const
+		{
+			if (timeoutMs == INFINITE) return INFINITE;
+			const DWORD elapsed = now - started;
+			return elapsed >= timeoutMs ? 0 : timeoutMs - elapsed;
+		}
 	public:
+		static const DWORD DefaultTimeoutMs = 30000;
 		AdminHelperProtocol::AttachUiAccessReply value = {};
 		enum Result { Pending, Complete, Lost };
 		AttachReply() = default;
@@ -84,10 +97,12 @@ namespace AdminHelperIo
 			if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
 			if (ov.hEvent) CloseHandle(ov.hEvent);
 		}
-		void Take(HANDLE channel, HANDLE event)
+		void Take(HANDLE channel, HANDLE event, DWORD limitMs = DefaultTimeoutMs)
 		{
 			pipe = channel;
 			ov.hEvent = event;
+			started = GetTickCount();
+			timeoutMs = limitMs;
 		}
 		// The callback only signals the owner. Unregister before reusing
 		// the event for a partial read or destroying the request.
@@ -97,7 +112,7 @@ namespace AdminHelperIo
 			if (watch) return true;
 			HANDLE handle = nullptr;
 			if (!RegisterWaitForSingleObject(&handle, ov.hEvent, callback, context,
-				INFINITE, WT_EXECUTEONLYONCE)) return false;
+				RemainingTimeout(GetTickCount()), WT_EXECUTEONLYONCE)) return false;
 			watch = handle;
 			return true;
 		}
@@ -122,7 +137,15 @@ namespace AdminHelperIo
 				if (reading)
 				{
 					const DWORD w = WaitForSingleObject(ov.hEvent, waitMs);
-					if (w == WAIT_TIMEOUT) return Pending;
+					if (w == WAIT_TIMEOUT)
+					{
+						if (Expired(GetTickCount()))
+						{
+							Unwatch();
+							return Lost;
+						}
+						return Pending;
+					}
 					if (w != WAIT_OBJECT_0) return Lost;
 					waitMs = 0;
 					Unwatch();
